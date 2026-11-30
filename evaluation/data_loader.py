@@ -1,99 +1,69 @@
+"""Load train / validation / test with the participant-based split.
 
+Uses the project's load_data.py (load_split) so the split is exactly the one
+defined in splits/split.json. On top of it this module attaches the quality
+information needed for error analysis (hand_frames, sequence_ids).
+
+    from data_loader import load_splits
+    data = load_splits()
+    data["test"]["X"], data["test"]["y"], data["test"]["groups"], ...
 """
-SignSense - Test Data Loader
-
-Loads the fixed participant-based test split and its
-corresponding metadata.
-
-Dependencies:
-    numpy
-    load_data.py (from the project root)
-"""
-
-from pathlib import Path
+import json
 
 import numpy as np
 
-from load_data import DEFAULT_SPLIT, load_split
+import eval_config as ec
+from load_data import DEFAULT_SPLIT, SPLIT_NAMES, load_split
+
+_CACHE = {}
 
 
-def load_test_data(arrays_dir, split_path=DEFAULT_SPLIT):
-    """
-    Load the fixed test set and its metadata.
+def load_all_arrays():
+    """All samples in the original order (used by split_comparison.py)."""
+    d = ec.get_arrays_dir()
+    return {k: np.load(d / f"{k}.npy") for k in
+            ("X", "y", "groups", "hand_frames", "sequence_ids")}
 
-    Returns:
-        X_test         : (N, 30, 144)
-        y_test         : (N,)
-        groups_test    : (N,)
-        hand_frames_test: (N,)
-    """
 
-    arrays_dir = Path(arrays_dir)
-    split_path = Path(split_path)
+def load_splits(min_hand_frames_train=0):
+    """Return {"train"|"validation"|"test": dict(X, y, groups, hand_frames, sequence_ids)}."""
+    if min_hand_frames_train in _CACHE:
+        return _CACHE[min_hand_frames_train]
 
-    # 1. Load the fixed participant-based split
-    data = load_split(
-        arrays_dir=arrays_dir,
-        split_path=split_path,
-        with_groups=True
-    )
+    arrays_dir = ec.get_arrays_dir()
+    data = load_split(arrays_dir, with_groups=True,
+                      min_hand_frames_train=min_hand_frames_train)
+    allv = load_all_arrays()
+    with open(DEFAULT_SPLIT, encoding="utf-8") as f:
+        ids = json.load(f)["groups"]
 
-    X_test, y_test, groups_test = data["test"]
+    out = {}
+    for name in SPLIT_NAMES:
+        X, y, g = data[name]
+        mask = np.isin(allv["groups"], ids[name])
+        if name == "train" and min_hand_frames_train:
+            mask &= allv["hand_frames"] >= min_hand_frames_train
 
-    # 2. Load the complete metadata arrays
-    all_groups = np.load(arrays_dir / "groups.npy")
-    all_hand_frames = np.load(arrays_dir / "hand_frames.npy")
-    all_X = np.load(arrays_dir / "X.npy")
+        # ADDED: verify that labels match the original dataset.
+        if not np.array_equal(all_y[mask], y):
+            raise RuntimeError(f"Label alignment failed for split '{name}'.")
 
-    # 3. Check that metadata arrays have matching lengths
-    if not (
-        len(all_groups) == len(all_hand_frames) == len(all_X)
-    ):
-        raise ValueError(
-            "Inconsistent sample counts between dataset arrays."
-        )
+        # load_split keeps the original order, so the same mask must give the same groups
+        if not np.array_equal(allv["groups"][mask], g):
+            raise RuntimeError(f"Metadata alignment failed for split '{name}'.")
+        out[name] = dict(X=np.asarray(X, dtype=np.float32), y=np.asarray(y, dtype=int),
+                         groups=np.asarray(g), hand_frames=allv["hand_frames"][mask],
+                         sequence_ids=allv["sequence_ids"][mask])
 
-    # 4. Select hand_frames belonging to test participants
-    # np.isin preserves the original sample order.
-    test_mask = np.isin(all_groups, np.unique(groups_test))
+    for name, d in out.items():
+        if d["X"].ndim != 3 or d["X"].shape[1:] != (ec.SEQ_LEN, ec.N_FEATURES):
+            raise ValueError(f"{name}: unexpected X shape {d['X'].shape}")
+        if d["y"].min() < 0 or d["y"].max() >= ec.N_CLASSES:
+            raise ValueError(f"{name}: labels outside 0..{ec.N_CLASSES - 1}")
+    _CACHE[min_hand_frames_train] = out
+    return out
 
-    hand_frames_test = all_hand_frames[test_mask]
 
-    # 5. Verify that the selected samples match load_split()
-    if not np.array_equal(all_X[test_mask], X_test):
-        raise ValueError(
-            "Test samples do not match the selected participant split."
-        )
-
-    if not np.array_equal(all_groups[test_mask], groups_test):
-        raise ValueError(
-            "Participant IDs are not aligned with the test samples."
-        )
-
-    # 6. Verify the expected input dimensions
-    if X_test.ndim != 3 or X_test.shape[1:] != (30, 144):
-        raise ValueError(
-            f"Unexpected X_test shape: {X_test.shape}. "
-            "Expected (N, 30, 144)."
-        )
-
-    if len(X_test) != len(y_test):
-        raise ValueError("X_test and y_test have different lengths.")
-
-    if not (
-        len(X_test) == len(groups_test) == len(hand_frames_test)
-    ):
-        raise ValueError("Test data and metadata are not aligned.")
-
-    if not np.isfinite(X_test).all():
-        raise ValueError("X_test contains NaN or infinite values.")
-
-    # 7. Display a short loading summary
-    print("Test data loaded successfully.")
-    print(f"X_test shape       : {X_test.shape}")
-    print(f"y_test shape       : {y_test.shape}")
-    print(f"Participants       : {np.unique(groups_test).tolist()}")
-    print(f"Test samples       : {len(X_test)}")
-    print(f"hand_frames shape  : {hand_frames_test.shape}")
-
-    return X_test, y_test, groups_test, hand_frames_test
+def describe(splits):
+    return {n: dict(samples=int(len(d["y"])), participants=int(len(np.unique(d["groups"]))))
+            for n, d in splits.items()}

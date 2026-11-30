@@ -1,118 +1,99 @@
+"""Confusion matrices (counts + row-normalised) and the most confused word pairs.
 
+Run on its own:  python confusion_matrix.py
+Writes results/confusion_matrix/
 """
-SignSense - Confusion Matrix Visualization
-
-Creates and saves a confusion matrix for model predictions.
-"""
-
-from pathlib import Path
-
-import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
+from sklearn.metrics import confusion_matrix as sk_confusion_matrix
 
-from sklearn.metrics import confusion_matrix
+import eval_config as ec
+from model_zoo import get_predictions
+from utils_eval import get_logger, out_dir, safe_name, save_csv, save_fig
+import matplotlib.pyplot as plt
 
-from .metrics import CLASS_NAMES
+log = get_logger("confusion_matrix")
 
 
-def plot_confusion_matrix(
-    y_true,
-    y_pred,
-    model_name="model",
-    output_dir="results"
-):
-    """
-    Generate and save a confusion matrix.
+def compute_cm(y_true, y_pred):
+    return sk_confusion_matrix(y_true, y_pred, labels=list(range(ec.N_CLASSES)))
 
-    Args:
-        y_true: Actual integer labels.
-        y_pred: Predicted integer labels.
-        model_name: Model name (GRU, LSTM, etc.).
-        output_dir: Directory where the image is saved.
 
-    Returns:
-        The confusion matrix as a NumPy array.
-    """
+def _draw(ax, cm, title, annotate=True):
+    norm = cm / np.maximum(cm.sum(axis=1, keepdims=True), 1)
+    im = ax.imshow(norm, vmin=0, vmax=1, cmap="Blues")
+    ax.set_title(title, fontsize=10)
+    ax.set_xticks(range(len(ec.CLASS_NAMES)))
+    ax.set_yticks(range(len(ec.CLASS_NAMES)))
+    ax.set_xticklabels(ec.CLASS_NAMES, rotation=90, fontsize=7)
+    ax.set_yticklabels(ec.CLASS_NAMES, fontsize=7)
+    ax.set_xlabel("Predicted")
+    ax.set_ylabel("True")
+    if annotate:
+        for i in range(cm.shape[0]):
+            for j in range(cm.shape[1]):
+                if cm[i, j]:
+                    ax.text(j, i, int(cm[i, j]), ha="center", va="center", fontsize=6,
+                            color="white" if norm[i, j] > 0.5 else "black")
+    return im
 
-    y_true = np.asarray(y_true)
-    y_pred = np.asarray(y_pred)
 
-    if y_true.ndim != 1 or y_pred.ndim != 1:
-        raise ValueError("Labels must be one-dimensional.")
-
-    if len(y_true) != len(y_pred):
-        raise ValueError("y_true and y_pred have different lengths.")
-
-    if len(y_true) == 0:
-        raise ValueError("Cannot plot an empty test set.")
-
-    if np.any((y_true < 0) | (y_true >= len(CLASS_NAMES))):
-        raise ValueError("Invalid actual class labels.")
-
-    if np.any((y_pred < 0) | (y_pred >= len(CLASS_NAMES))):
-        raise ValueError("Invalid predicted class labels.")
-
-    # 1. Calculate confusion matrix
-    cm = confusion_matrix(
-        y_true,
-        y_pred,
-        labels=range(len(CLASS_NAMES))
-    )
-
-    # 2. Create output directory
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # 3. Create visualization
-    fig, ax = plt.subplots(figsize=(13, 11))
-
-    image = ax.imshow(cm, interpolation="nearest", cmap="Blues")
-
-    fig.colorbar(image, ax=ax, fraction=0.046, pad=0.04)
-
-    # 4. Add class labels
-    positions = np.arange(len(CLASS_NAMES))
-
-    ax.set(
-        xticks=positions,
-        yticks=positions,
-        xticklabels=CLASS_NAMES,
-        yticklabels=CLASS_NAMES,
-        xlabel="Predicted label",
-        ylabel="Actual label",
-        title=f"Confusion Matrix - {model_name.upper()}"
-    )
-
-    plt.setp(
-        ax.get_xticklabels(),
-        rotation=45,
-        ha="right",
-        rotation_mode="anchor"
-    )
-
-    # 5. Display numerical values in cells
-    threshold = cm.max() / 2 if cm.max() > 0 else 0
-
+def top_confusions(cm, k=15):
+    rows = []
     for i in range(cm.shape[0]):
         for j in range(cm.shape[1]):
-            ax.text(
-                j,
-                i,
-                str(cm[i, j]),
-                ha="center",
-                va="center",
-                color="white" if cm[i, j] > threshold else "black"
-            )
+            if i != j and cm[i, j] > 0:
+                total = cm[i].sum()
+                rows.append({
+                    "true": ec.CLASS_NAMES[i],
+                    "predicted": ec.CLASS_NAMES[j],
+                    "count": int(cm[i, j]),
+                    "rate_of_true_class": cm[i, j] / total if total > 0 else 0.0
+                })
 
-    fig.tight_layout()
+    # MODIFIED: Handle the case where there are no misclassifications.
+    if not rows:
+        return pd.DataFrame(columns=[
+            "true", "predicted", "count", "rate_of_true_class"
+        ])
 
-    # 6. Save image
-    output_path = output_dir / f"confusion_matrix_{model_name}.png"
+    return pd.DataFrame(rows).sort_values(
+        "count", ascending=False
+    ).head(k).reset_index(drop=True)
 
-    fig.savefig(output_path, dpi=300, bbox_inches="tight")
 
-    plt.close(fig)
+def make_all(models, split="test", out=None):
+    """models: {name: dict(y_true, y_pred, ...)} for one split."""
+    out = out or out_dir("confusion_matrix")
+    names = list(models)
+    for name, d in models.items():
+        cm = compute_cm(d["y_true"], d["y_pred"])
+        save_csv(pd.DataFrame(cm, index=ec.CLASS_NAMES, columns=ec.CLASS_NAMES).reset_index(names="true"),
+                 out / f"cm_{safe_name(name)}_{split}.csv")
+        save_csv(top_confusions(cm), out / f"top_confusions_{safe_name(name)}_{split}.csv")
+        fig, ax = plt.subplots(figsize=(7, 6))
+        im = _draw(ax, cm, f"{name} - {split} (row-normalised, counts shown)")
+        fig.colorbar(im, ax=ax, fraction=0.046)
+        save_fig(fig, out / f"cm_{safe_name(name)}_{split}.png")
+    if names:
+        cols = 2 if len(names) > 1 else 1
+        rows = int(np.ceil(len(names) / cols))
+        fig, axes = plt.subplots(rows, cols, figsize=(7 * cols, 6.2 * rows), squeeze=False)
+        for ax in axes.ravel():
+            ax.axis("off")
+        for ax, name in zip(axes.ravel(), names):
+            ax.axis("on")
+            _draw(ax, compute_cm(models[name]["y_true"], models[name]["y_pred"]), name,
+                  annotate=False)
+        fig.suptitle(f"Confusion matrices - {split}")
+        save_fig(fig, out / f"cm_all_models_{split}.png")
+    log.info("Confusion matrices saved to %s", out)
 
-    print(f"Confusion matrix saved: {output_path}")
 
-    return cm
+def main():
+    preds = get_predictions(("test",))
+    make_all(preds["test"], "test")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,75 +1,93 @@
+"""Speed / size benchmark of the four models (end to end from a [30,144] window).
 
+    python benchmark.py [--n-single 100] [--repeats 3]
+
+Writes results/benchmark/ : benchmark_results.csv|json, benchmark.png
+Latency is measured on this machine's CPU/GPU, so compare models only with each other.
 """
-SignSense - Inference Benchmark
-
-Measures model prediction time on test data.
-"""
-
+import argparse
 import time
 
+import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
+
+import data_loader
+import eval_config as ec
+from metrics import compute_metrics
+from model_zoo import build_predictor, get_predictions
+from utils_eval import get_logger, out_dir, save_csv, save_fig, save_json
+
+log = get_logger("benchmark")
 
 
-def measure_latency(
-    predict_proba,
-    X_test,
-    warmup=3,
-    repeats=10
-):
-    """
-    Measure inference time.
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--n-single", type=int, default=100, help="windows for the batch-size-1 test")
+    ap.add_argument("--repeats", type=int, default=3, help="repeats for the full-test-set throughput")
+    args = ap.parse_args(argv)
 
-    Args:
-        predict_proba: Model prediction function.
-        X_test: Test input data.
-        warmup: Number of initial calls excluded from timing.
-        repeats: Number of timed calls.
+    out = out_dir("benchmark")
+    data = data_loader.load_splits()
+    Xt, yt = data["test"]["X"], data["test"]["y"]
+    test_preds = get_predictions(("test",))["test"]
 
-    Returns:
-        Dictionary containing timing measurements.
-    """
+    rows = []
+    for name in ec.MODEL_NAMES:
+        try:
+            t0 = time.perf_counter()
+            p = build_predictor(name)
+            load_s = time.perf_counter() - t0
 
-    if len(X_test) == 0:
-        raise ValueError("X_test cannot be empty.")
+        except Exception as e:
+            # MODIFIED: Stop benchmark if any model fails to load.
+            log.exception("Failed to load %s. Stopping benchmark.", name)
+            raise RuntimeError(
+                f"Benchmark stopped: failed to load model '{name}': {e}"
+            ) from e
+        for i in range(min(10, len(Xt))):          # warm-up
+            p.predict_all(Xt[i:i + 1])
+        lat = []
+        for i in range(min(args.n_single, len(Xt))):
+            t0 = time.perf_counter()
+            p.predict_all(Xt[i:i + 1])
+            lat.append((time.perf_counter() - t0) * 1000)
+        thr = []
+        for _ in range(args.repeats):
+            t0 = time.perf_counter()
+            p.predict_all(Xt)
+            thr.append(len(Xt) / (time.perf_counter() - t0))
+        acc = np.nan
+        if name in test_preds:
+            acc = compute_metrics(test_preds[name]["y_true"], test_preds[name]["y_pred"])["accuracy"]
+        rows.append({"model": name, "test_accuracy": acc,
+                     "latency_ms_bs1_median": float(np.median(lat)),
+                     "latency_ms_bs1_p95": float(np.percentile(lat, 95)),
+                     "throughput_samples_per_s": float(np.mean(thr)),
+                     "n_params": p.n_params, "size_mb": p.size_bytes / 1e6,
+                     "load_time_s": load_s})
+        log.info("%s: %.2f ms/sample (bs=1), %.0f samples/s", name, rows[-1]["latency_ms_bs1_median"],
+                 rows[-1]["throughput_samples_per_s"])
 
-    if warmup < 0 or repeats < 1:
-        raise ValueError("Invalid warmup or repeats value.")
+    df = pd.DataFrame(rows)
+    save_csv(df, out / "benchmark_results.csv")
+    save_json(rows, out / "benchmark_results.json")
+    if len(df):
+        fig, axes = plt.subplots(1, 3, figsize=(14, 4))
+        axes[0].bar(df["model"], df["latency_ms_bs1_median"])
+        axes[0].set_title("Latency per window, batch=1 (ms)")
+        axes[1].bar(df["model"], df["size_mb"])
+        axes[1].set_title("Model size on disk (MB)")
+        axes[2].scatter(df["latency_ms_bs1_median"], df["test_accuracy"])
+        for _, r in df.iterrows():
+            axes[2].annotate(r["model"], (r["latency_ms_bs1_median"], r["test_accuracy"]))
+        axes[2].set_xlabel("Latency (ms)")
+        axes[2].set_ylabel("Test accuracy")
+        axes[2].set_title("Accuracy vs latency")
+        save_fig(fig, out / "benchmark.png")
+    log.info("Benchmark:\n%s", df.round(3).to_string(index=False))
+    return df
 
-    # 1. Warm-up calls
-    # These calls are excluded because the first prediction
-    # may include initialization overhead.
-    for _ in range(warmup):
-        predict_proba(X_test)
 
-    # 2. Measure prediction time
-    timings = []
-
-    for _ in range(repeats):
-        start = time.perf_counter()
-
-        predict_proba(X_test)
-
-        end = time.perf_counter()
-
-        timings.append(end - start)
-
-    # 3. Calculate statistics
-    average_time = float(np.mean(timings))
-    median_time = float(np.median(timings))
-
-    total_samples = len(X_test)
-
-    latency_per_sample_ms = (
-        average_time / total_samples
-    ) * 1000
-
-    throughput = total_samples / average_time
-
-    return {
-        "average_batch_time_seconds": average_time,
-        "median_batch_time_seconds": median_time,
-        "latency_per_sample_ms": latency_per_sample_ms,
-        "throughput_samples_per_second": throughput,
-        "number_of_samples": total_samples,
-        "repeats": repeats
-    }
+if __name__ == "__main__":
+    main()

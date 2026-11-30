@@ -1,162 +1,106 @@
+"""Metrics for all four models (accuracy, precision, recall, F1, ROC-AUC, ...).
 
+Run on its own:  python metrics.py
+Writes results/metrics/metrics_results.csv|json and per-class tables.
 """
-SignSense - Evaluation Metrics
-
-Calculates classification metrics for trained Keras models.
-"""
-
 import numpy as np
+import pandas as pd
+from sklearn.metrics import (accuracy_score, balanced_accuracy_score, cohen_kappa_score,
+                             f1_score, log_loss, matthews_corrcoef,
+                             precision_recall_fscore_support, roc_auc_score,
+                             top_k_accuracy_score)
 
-from sklearn.metrics import (
-    accuracy_score,
-    precision_recall_fscore_support,
-    classification_report
-)
+import eval_config as ec
+from model_zoo import get_predictions
+from utils_eval import get_logger, out_dir, safe_name, save_csv, save_json
 
-
-CLASS_NAMES = [
-    "hello",
-    "thankyou",
-    "please",
-    "yes",
-    "no",
-    "wait",
-    "finish",
-    "where",
-    "go",
-    "home",
-    "drink",
-    "book",
-    "airplane",
-    "car",
-    "jump"
-]
+log = get_logger("metrics")
 
 
-def top_k_accuracy(y_true, probabilities, k=3):
-    """
-    Checks whether the correct class is among the top k predictions.
-    """
-
-    top_k_predictions = np.argsort(
-        probabilities, axis=1
-    )[:, -k:]
-
-    correct = [
-        true_label in predicted_labels
-        for true_label, predicted_labels
-        in zip(y_true, top_k_predictions)
-    ]
-
-    return float(np.mean(correct))
-
-
-def expected_calibration_error(y_true, probabilities, n_bins=10):
-    """
-    Measures the difference between model confidence
-    and actual accuracy.
-    """
-
-    predictions = np.argmax(probabilities, axis=1)
-    confidences = np.max(probabilities, axis=1)
-
-    accuracies = (predictions == y_true).astype(float)
-
-    bin_edges = np.linspace(0, 1, n_bins + 1)
-
+def expected_calibration_error(proba, y_true, n_bins=15):
+    conf = proba.max(axis=1)
+    correct = (proba.argmax(axis=1) == y_true).astype(float)
+    edges = np.linspace(0, 1, n_bins + 1)
     ece = 0.0
-
-    for i in range(n_bins):
-        if i == n_bins - 1:
-            mask = (
-                (confidences >= bin_edges[i]) &
-                (confidences <= bin_edges[i + 1])
-            )
-        else:
-            mask = (
-                (confidences >= bin_edges[i]) &
-                (confidences < bin_edges[i + 1])
-            )
-
-        if np.any(mask):
-            bin_accuracy = np.mean(accuracies[mask])
-            bin_confidence = np.mean(confidences[mask])
-
-            ece += (
-                np.mean(mask) *
-                abs(bin_accuracy - bin_confidence)
-            )
-
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        m = (conf > lo) & (conf <= hi)
+        if m.any():
+            ece += m.mean() * abs(correct[m].mean() - conf[m].mean())
     return float(ece)
 
 
-def compute_metrics(y_true, probabilities):
-    """
-    Calculate the main classification metrics.
+def compute_metrics(y_true, y_pred, proba=None):
+    y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
+    labels = list(range(ec.N_CLASSES))
+    p, r, f, _ = precision_recall_fscore_support(y_true, y_pred, labels=labels,
+                                                 average="macro", zero_division=0)
+    out = {"n_samples": int(len(y_true)),
+           "accuracy": accuracy_score(y_true, y_pred),
+           "balanced_accuracy": balanced_accuracy_score(y_true, y_pred),
+           "precision_macro": p, "recall_macro": r, "f1_macro": f,
+           "f1_weighted": f1_score(y_true, y_pred, average="weighted", zero_division=0),
+           "cohen_kappa": cohen_kappa_score(y_true, y_pred),
+           "mcc": matthews_corrcoef(y_true, y_pred)}
+    if proba is not None:
+        pr = np.asarray(proba, dtype=np.float64)
+        pr = pr / pr.sum(axis=1, keepdims=True)
+        try:
+            out["roc_auc_ovr_macro"] = roc_auc_score(y_true, pr, multi_class="ovr",
+                                                     average="macro", labels=labels)
+        except ValueError:
+            out["roc_auc_ovr_macro"] = np.nan
+        try:
+            out["top3_accuracy"] = top_k_accuracy_score(y_true, pr, k=3, labels=labels)
+            out["log_loss"] = log_loss(y_true, np.clip(pr, 1e-12, 1), labels=labels)
+        except ValueError:
+            out["top3_accuracy"] = out["log_loss"] = np.nan
+        out["ece"] = expected_calibration_error(pr, y_true)
+    return out
 
-    Args:
-        y_true: Correct integer labels, shape (N,)
-        probabilities: Model probabilities, shape (N, 15)
 
-    Returns:
-        Dictionary containing evaluation metrics.
-    """
+def bootstrap_accuracy_ci(y_true, y_pred, n_boot=1000, seed=ec.SEED):
+    """95% CI over samples. Note: ignores that samples of one participant are correlated."""
+    rng = np.random.default_rng(seed)
+    n = len(y_true)
+    idx = rng.integers(0, n, size=(n_boot, n))
+    acc = (np.asarray(y_true)[idx] == np.asarray(y_pred)[idx]).mean(axis=1)
+    return float(np.percentile(acc, 2.5)), float(np.percentile(acc, 97.5))
 
-    y_true = np.asarray(y_true)
-    probabilities = np.asarray(probabilities)
 
-    if probabilities.ndim != 2:
-        raise ValueError("Probabilities must have shape (N, 15).")
+def per_class_report(y_true, y_pred):
+    labels = list(range(ec.N_CLASSES))
+    p, r, f, s = precision_recall_fscore_support(y_true, y_pred, labels=labels, zero_division=0)
+    return pd.DataFrame({"class": ec.CLASS_NAMES, "precision": p, "recall": r, "f1": f, "support": s})
 
-    if probabilities.shape[1] != len(CLASS_NAMES):
-        raise ValueError("Expected probabilities for 15 classes.")
 
-    if len(y_true) != len(probabilities):
-        raise ValueError("y_true and probabilities have different lengths.")
+def per_group_accuracy(y_true, y_pred, groups):
+    rows = [{"participant": int(g), "n": int((groups == g).sum()),
+             "accuracy": float((y_true[groups == g] == y_pred[groups == g]).mean())}
+            for g in np.unique(groups)]
+    return pd.DataFrame(rows)
 
-    if not np.isfinite(probabilities).all():
-        raise ValueError("Probabilities contain NaN or infinite values.")
 
-    if np.any(probabilities < 0):
-        raise ValueError("Probabilities cannot be negative.")
+def main():
+    out = out_dir("metrics")
+    preds = get_predictions(("validation", "test"))
+    rows = []
+    for split, models in preds.items():
+        for name, d in models.items():
+            m = compute_metrics(d["y_true"], d["y_pred"], d["proba"])
+            lo, hi = bootstrap_accuracy_ci(d["y_true"], d["y_pred"])
+            rows.append({"model": name, "split": split, **m,
+                         "accuracy_ci_low": lo, "accuracy_ci_high": hi})
+            save_csv(per_class_report(d["y_true"], d["y_pred"]),
+                     out / f"per_class_{safe_name(name)}_{split}.csv")
+            save_csv(per_group_accuracy(d["y_true"], d["y_pred"], d["groups"]),
+                     out / f"per_participant_{safe_name(name)}_{split}.csv")
+    df = pd.DataFrame(rows)
+    save_csv(df, out / "metrics_results.csv")
+    save_json(rows, out / "metrics_results.json")
+    log.info("Saved metrics to %s\n%s", out,
+             df[["model", "split", "accuracy", "f1_macro", "roc_auc_ovr_macro"]].round(4).to_string(index=False))
+    return df
 
-    if not np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-5):
-        raise ValueError("Each probability row must sum to 1.")
 
-    if np.any((y_true < 0) | (y_true >= len(CLASS_NAMES))):
-        raise ValueError("y_true contains an invalid class label.")
-
-    y_pred = np.argmax(probabilities, axis=1)
-
-    precision, recall, f1, _ = precision_recall_fscore_support(
-        y_true,
-        y_pred,
-        labels=range(len(CLASS_NAMES)),
-        average="macro",
-        zero_division=0
-    )
-
-    report = classification_report(
-        y_true,
-        y_pred,
-        labels=range(len(CLASS_NAMES)),
-        target_names=CLASS_NAMES,
-        output_dict=True,
-        zero_division=0
-    )
-
-    results = {
-        "accuracy": float(accuracy_score(y_true, y_pred)),
-        "macro_precision": float(precision),
-        "macro_recall": float(recall),
-        "macro_f1": float(f1),
-        "top_3_accuracy": top_k_accuracy(
-            y_true, probabilities, k=3
-        ),
-        "ece": expected_calibration_error(
-            y_true, probabilities
-        ),
-        "classification_report": report
-    }
-
-    return results
+if __name__ == "__main__":
+    main()

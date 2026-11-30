@@ -1,186 +1,176 @@
+"""Robustness of the four models to input perturbations (test set, no retraining).
 
+    python robustness.py [--split test] [--seeds 3]
+
+Perturbations (each at several severities): gaussian noise, rotation, scale, shift,
+speed change, hand dropout (missing detections), frame drop, left-right mirror.
+Uses the transformations of the project's augment.py where they exist.
+
+Writes results/robustness/ : robustness_results.csv|json, robustness_summary.csv,
+robustness_curves.png
 """
-SignSense - Robustness Evaluation
+import argparse
 
-Tests model performance under controlled changes to input sequences.
-"""
-
+import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
+from sklearn.metrics import f1_score
 
-from .metrics import compute_metrics
+import config
+import data_loader
+import eval_config as ec
+from augment import add_noise, change_speed, rotate, scale, shift
+from model_zoo import build_predictors
+from utils_eval import get_logger, out_dir, save_csv, save_fig, save_json
 
-
-LEFT_HAND = slice(0, 63)
-RIGHT_HAND = slice(63, 126)
-
-
-def add_noise(X, noise_std=0.01, random_state=42):
-    """
-    Add Gaussian noise to available landmarks.
-
-    All-zero landmarks are kept unchanged.
-    """
-    X = np.asarray(X, dtype=np.float32)
-    X_new = X.copy()
-
-    rng = np.random.default_rng(random_state)
-
-    # A landmark is considered available if at least one
-    # of its three coordinates is non-zero.
-    landmarks = X_new.reshape(*X_new.shape[:2], 48, 3)
-    available = np.any(landmarks != 0, axis=-1)
-
-    noise = rng.normal(
-        loc=0.0,
-        scale=noise_std,
-        size=landmarks.shape
-    )
-
-    landmarks += noise.astype(np.float32) * available[..., None]
-
-    return X_new
+log = get_logger("robustness")
 
 
-def drop_frames(X, drop_rate=0.2, random_state=42):
-    """
-    Randomly remove a proportion of frames from each sequence.
-
-    Removed frames are replaced with zeros.
-    """
-    X_new = np.asarray(X, dtype=np.float32).copy()
-
-    if not 0 <= drop_rate < 1:
-        raise ValueError("drop_rate must be between 0 and 1.")
-
-    rng = np.random.default_rng(random_state)
-
-    n_samples, n_frames, _ = X_new.shape
-    n_drop = int(round(n_frames * drop_rate))
-
-    for i in range(n_samples):
-        if n_drop > 0:
-            indices = rng.choice(
-                n_frames,
-                size=n_drop,
-                replace=False
-            )
-            X_new[i, indices, :] = 0.0
-
-    return X_new
+def _each(fn, X):
+    return np.stack([fn(s) for s in X]).astype(np.float32)
 
 
-def drop_hand(X, hand="right"):
-    """
-    Remove one hand by replacing its features with zeros.
-
-    hand: 'left' or 'right'
-    """
-    X_new = np.asarray(X, dtype=np.float32).copy()
-
-    if hand == "left":
-        X_new[:, :, LEFT_HAND] = 0.0
-    elif hand == "right":
-        X_new[:, :, RIGHT_HAND] = 0.0
-    else:
-        raise ValueError("hand must be 'left' or 'right'.")
-
-    return X_new
+def p_noise(X, level, rng):
+    return _each(lambda s: add_noise(s, level, rng), X)
 
 
-def change_speed(X, factor=1.2):
-    """
-    Apply a simple temporal speed change using nearest-neighbor sampling.
-
-    factor > 1: faster sequence
-    factor < 1: slower sequence
-    """
-    X = np.asarray(X, dtype=np.float32)
-
-    if factor <= 0:
-        raise ValueError("factor must be positive.")
-
-    n_samples, n_frames, n_features = X.shape
-
-    center = (n_frames - 1) / 2
-
-    output_positions = np.arange(n_frames)
-
-    source_positions = (
-        center + (output_positions - center) * factor
-    )
-
-    source_positions = np.clip(
-        source_positions,
-        0,
-        n_frames - 1
-    )
-
-    source_indices = np.rint(source_positions).astype(int)
-
-    return X[:, source_indices, :].copy()
+def p_rotation(X, level, rng):
+    return _each(lambda s: rotate(s, level * rng.choice([-1.0, 1.0])), X)
 
 
-def robustness_report(
-    predict_proba,
-    X_test,
-    y_test,
-    model_name="model"
-):
-    """
-    Evaluate model performance on original and modified test data.
+def p_scale(X, level, rng):
+    return _each(lambda s: scale(s, level), X)
 
-    predict_proba:
-        Function that receives X and returns probabilities (N, 15).
-    """
 
-    scenarios = {
-        "original": X_test,
-        "noise": add_noise(X_test, noise_std=0.01),
-        "drop_frames_20": drop_frames(X_test, drop_rate=0.20),
-        "drop_left_hand": drop_hand(X_test, hand="left"),
-        "drop_right_hand": drop_hand(X_test, hand="right"),
-        "faster_1.2": change_speed(X_test, factor=1.2),
-        "slower_0.8": change_speed(X_test, factor=0.8)
-    }
+def p_shift(X, level, rng):
+    def f(s):
+        v = rng.normal(size=3)
+        return shift(s, v / np.linalg.norm(v) * level)
+    return _each(f, X)
 
-    results = {}
 
-    baseline_accuracy = None
+def p_speed(X, level, rng):
+    return _each(lambda s: change_speed(s, level), X)
 
-    for scenario_name, X_modified in scenarios.items():
 
-        probabilities = np.asarray(
-            predict_proba(X_modified)
-        )
+def p_hand_dropout(X, level, rng):
+    """Each hand is lost (set to 0) independently in a fraction `level` of frames."""
+    out = X.copy()
+    N, T, _ = X.shape
+    for block in (config.LEFT_HAND_SLICE, config.RIGHT_HAND_SLICE):
+        lost = rng.random((N, T)) < level
+        view = out[:, :, block]
+        view[lost] = 0.0
+    return out
 
-        metrics = compute_metrics(y_test, probabilities)
 
-        accuracy = metrics["accuracy"]
-        macro_f1 = metrics["macro_f1"]
+def p_frame_drop(X, level, rng):
+    """Remove a fraction of frames at random, then resample back to 30 (nearest)."""
+    N, T, _ = X.shape
+    out = np.empty_like(X)
+    for i in range(N):
+        keep = np.sort(rng.choice(T, size=max(2, int(round(T * (1 - level)))), replace=False))
+        pos = np.round(np.linspace(0, len(keep) - 1, T)).astype(int)
+        out[i] = X[i][keep][pos]
+    return out
 
-        if scenario_name == "original":
-            baseline_accuracy = accuracy
 
-        results[scenario_name] = {
-            "accuracy": accuracy,
-            "macro_f1": macro_f1
-        }
+def p_mirror(X, level, rng):
+    """Left-handed signer / mirrored camera: swap hands and pose pairs, flip x."""
+    out = X.copy()
+    out[:, :, config.LEFT_HAND_SLICE] = X[:, :, config.RIGHT_HAND_SLICE]
+    out[:, :, config.RIGHT_HAND_SLICE] = X[:, :, config.LEFT_HAND_SLICE]
+    N, T, _ = X.shape
+    pose = X[:, :, config.POSE_SLICE].reshape(N, T, 6, 3)[:, :, [1, 0, 3, 2, 5, 4], :]
+    out[:, :, config.POSE_SLICE] = pose.reshape(N, T, 18)
+    out[:, :, 0::3] *= -1.0
+    return out
 
-    # Calculate performance drops relative to original data
-    for scenario_name, values in results.items():
 
-        values["accuracy_drop"] = (
-            baseline_accuracy - values["accuracy"]
-        )
+# name: (levels, function, level meaning, stochastic)
+PERTURBATIONS = {
+    "gaussian_noise": ([0.005, 0.01, 0.02, 0.05, 0.1], p_noise, "sigma (shoulder widths)", True),
+    "rotation": ([5, 10, 20, 30], p_rotation, "max degrees (random sign)", True),
+    "scale": ([0.8, 0.9, 1.1, 1.2], p_scale, "factor", False),
+    "shift": ([0.05, 0.1, 0.2, 0.3], p_shift, "magnitude (shoulder widths)", True),
+    "speed": ([0.6, 0.8, 1.25, 1.6], p_speed, "factor", False),
+    "hand_dropout": ([0.1, 0.2, 0.3, 0.5], p_hand_dropout, "fraction of frames lost", True),
+    "frame_drop": ([0.1, 0.2, 0.3, 0.5], p_frame_drop, "fraction of frames removed", True),
+    "mirror": ([1], p_mirror, "applied", False),
+}
 
-    print(f"\nRobustness report: {model_name}")
 
-    for scenario_name, values in results.items():
-        print(
-            f"{scenario_name:20s} "
-            f"Accuracy={values['accuracy']:.4f} "
-            f"F1={values['macro_f1']:.4f} "
-            f"Accuracy drop={values['accuracy_drop']:.4f}"
-        )
+def _score(pred, X, y):
+    y_pred, _ = pred.predict_all(X)
+    return float((y_pred == y).mean()), float(f1_score(y, y_pred, average="macro", zero_division=0))
 
-    return results
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--split", default="test", choices=["validation", "test"])
+    ap.add_argument("--seeds", type=int, default=3, help="repeats for random perturbations")
+    args = ap.parse_args(argv)
+
+    out = out_dir("robustness")
+    data = data_loader.load_splits()
+    X, y = data[args.split]["X"], data[args.split]["y"]
+    predictors = build_predictors(val=data["validation"])
+
+    rows = []
+    for name, p in predictors.items():
+        acc, f1 = _score(p, X, y)
+        rows.append({"model": name, "perturbation": "clean", "level": 0, "acc_mean": acc,
+                     "acc_std": 0.0, "f1_mean": f1})
+    clean = {r["model"]: r["acc_mean"] for r in rows}
+
+    for pert, (levels, fn, _, stochastic) in PERTURBATIONS.items():
+        for level in levels:
+            n_rep = args.seeds if stochastic else 1
+            Xps = [fn(X, level, np.random.default_rng(ec.SEED + k)) for k in range(n_rep)]
+            for name, p in predictors.items():
+                res = [_score(p, Xp, y) for Xp in Xps]
+                acc = np.array([r[0] for r in res])
+                rows.append({"model": name, "perturbation": pert, "level": level,
+                             "acc_mean": acc.mean(), "acc_std": acc.std(),
+                             "f1_mean": float(np.mean([r[1] for r in res]))})
+            log.info("done %s level=%s", pert, level)
+
+    df = pd.DataFrame(rows)
+    df["acc_drop_vs_clean"] = df.apply(lambda r: clean[r["model"]] - r["acc_mean"], axis=1)
+    df["retention"] = df.apply(lambda r: r["acc_mean"] / clean[r["model"]], axis=1)
+    save_csv(df, out / "robustness_results.csv")
+    save_json(df.to_dict("records"), out / "robustness_results.json")
+
+    pert_df = df[df["perturbation"] != "clean"]
+    summary = (pert_df.groupby("model")
+               .agg(mean_accuracy=("acc_mean", "mean"), mean_retention=("retention", "mean"),
+                    worst_accuracy=("acc_mean", "min"))
+               .reset_index().sort_values("mean_retention", ascending=False))
+    worst = pert_df.loc[pert_df.groupby("model")["acc_mean"].idxmin(), ["model", "perturbation", "level"]]
+    summary = summary.merge(worst.rename(columns={"perturbation": "worst_perturbation",
+                                                  "level": "worst_level"}), on="model")
+    save_csv(summary, out / "robustness_summary.csv")
+
+    names = list(PERTURBATIONS)
+    fig, axes = plt.subplots(2, 4, figsize=(18, 8))
+    for ax, pert in zip(axes.ravel(), names):
+        sub = pert_df[pert_df["perturbation"] == pert]
+        for model, g in sub.groupby("model"):
+            g = g.sort_values("level")
+            if len(g) == 1:
+                ax.scatter(g["level"], g["acc_mean"], label=model)
+            else:
+                ax.errorbar(g["level"], g["acc_mean"], yerr=g["acc_std"], marker="o", label=model)
+        ax.set_title(pert)
+        ax.set_xlabel(PERTURBATIONS[pert][2], fontsize=8)
+        ax.set_ylabel("accuracy")
+        ax.set_ylim(0, 1)
+        ax.grid(alpha=0.3)
+    axes[0, 0].legend(fontsize=8)
+    save_fig(fig, out / "robustness_curves.png")
+    log.info("Robustness summary:\n%s", summary.round(4).to_string(index=False))
+    return df
+
+
+if __name__ == "__main__":
+    main()
