@@ -1,0 +1,42 @@
+[
+  {
+    "model": "LSTM",
+    "test_accuracy": 0.8673218673218673,
+    "latency_ms_bs1_median": 48.881700000492856,
+    "latency_ms_bs1_p95": 59.47717000144621,
+    "throughput_samples_per_s": 2596.3970410396046,
+    "n_params": 91663,
+    "size_mb": 1.14041,
+    "load_time_s": 5.999042100000224
+  },
+  {
+    "model": "GRU",
+    "test_accuracy": 0.8796068796068796,
+    "latency_ms_bs1_median": 57.251849999374826,
+    "latency_ms_bs1_p95": 68.87024999778077,
+    "throughput_samples_per_s": 1808.8439102405146,
+    "n_params": 213519,
+    "size_mb": 2.602669,
+    "load_time_s": 0.34604879999824334
+  },
+  {
+    "model": "1D-CNN",
+    "test_accuracy": 0.9041769041769042,
+    "latency_ms_bs1_median": 6772.670300000755,
+    "latency_ms_bs1_p95": 9776.791290000074,
+    "throughput_samples_per_s": 100.03418371207594,
+    "n_params": 3136715,
+    "size_mb": 38.13986,
+    "load_time_s": 0.0053760999981022906
+  },
+  {
+    "model": "SVM",
+    "test_accuracy": 0.8022113022113022,
+    "latency_ms_bs1_median": 5.400850001024082,
+    "latency_ms_bs1_p95": 7.183814997733862,
+    "throughput_samples_per_s": 1098.0964054572553,
+    "n_params": 452766,
+    "size_mb": 4.519515,
+    "load_time_s": 0.09261359999800334
+  }
+]

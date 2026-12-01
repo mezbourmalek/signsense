@@ -1,0 +1,9 @@
+{
+  "SVM": {
+    "file": "svm_model.joblib",
+    "feature_mode": "make_features",
+    "proba_kind": "softmax(decision_function)",
+    "n_params": 452766,
+    "size_bytes": 4519515
+  }
+}

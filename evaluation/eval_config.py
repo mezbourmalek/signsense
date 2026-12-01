@@ -31,6 +31,12 @@ GRU_FILE = "best_gru.keras"
 CNN_ENSEMBLE_FILES = [f"cnn_ens_seed{i}.keras" for i in range(5)]  # NOT cnn_model.keras (old)
 CNN_ENSEMBLE_SCALE = "cnn_ens_scale.npy"
 SVM_FILE = "svm_model.joblib"
+
+# Python interpreter dedicated to loading CNN models (Keras 3).
+CNN_PYTHON = Path(
+    r"C:\Users\Dell\anaconda3\envs\cnn_eval\python.exe"
+)
+
 # 1D-CNN input = utils_eval.cnn_prep(X, cnn_ens_scale.npy)  (290 channels)
 # LSTM and GRU receive the raw X: no scale, no make_features.
 
@@ -111,7 +117,7 @@ def get_svm_feature_fn():
     # not in a .py file: take it from the notebook that defines it
     try:
         from utils_eval import make_features_from_notebooks
-        fn = make_features_from_notebooks(PROJECT_DIR)
+        fn = make_features_from_notebooks(PROJECT_DIR.parent)
         if fn is not None:
             _FILE_CACHE["make_features"] = fn
             return fn

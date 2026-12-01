@@ -1,0 +1,2 @@
+all_models_correct,all_models_wrong,at_least_one_correct (oracle),majority_vote_accuracy,only_LSTM_correct,only_GRU_correct,only_1D-CNN_correct,only_SVM_correct
+0.7334152334152334,0.04914004914004914,0.9508599508599509,0.8968058968058968,0.0036855036855036856,0.006142506142506142,0.014742014742014743,0.011056511056511056

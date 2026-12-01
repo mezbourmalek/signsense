@@ -227,6 +227,11 @@ data/
 *.parquet
 *.csv
 !results/*.csv
+!evaluation/results/**/*.csv
+!evaluation/results/**/*.txt
+!evaluation/results/**/*.log
+!evaluation/results/**/*.json
+!evaluation/results/**/*.npz
 
 # Environnements supplémentaires
 mp_env/

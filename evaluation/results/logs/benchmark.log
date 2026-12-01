@@ -1,0 +1,19 @@
+18:16:32 | ERROR | Failed to load LSTM. Stopping benchmark.
+Traceback (most recent call last):
+  File "C:\Users\Dell\PycharmProjects\signsense\evaluation\benchmark.py", line 39, in main
+    p = build_predictor(name)
+  File "C:\Users\Dell\PycharmProjects\signsense\evaluation\model_zoo.py", line 599, in build_predictor
+    [ec.find_file(ec.LSTM_FILE)]
+  File "C:\Users\Dell\PycharmProjects\signsense\evaluation\eval_config.py", line 74, in find_file
+    raise FileNotFoundError(
+FileNotFoundError: Could not find 'best_lstm.keras' under ['C:\\Users\\Dell\\PycharmProjects\\signsense\\evaluation', 'E:\\SignSense_data']. Set SIGNSENSE_MODELS to the folder that contains it.
+18:18:35 | INFO | LSTM: 48.88 ms/sample (bs=1), 2596 samples/s
+18:18:43 | INFO | GRU: 57.25 ms/sample (bs=1), 1809 samples/s
+18:32:20 | INFO | 1D-CNN: 6772.67 ms/sample (bs=1), 100 samples/s
+18:32:23 | INFO | SVM: 5.40 ms/sample (bs=1), 1098 samples/s
+18:32:24 | INFO | Benchmark:
+ model  test_accuracy  latency_ms_bs1_median  latency_ms_bs1_p95  throughput_samples_per_s  n_params  size_mb  load_time_s
+  LSTM          0.867                 48.882              59.477                  2596.397     91663    1.140        5.999
+   GRU          0.880                 57.252              68.870                  1808.844    213519    2.603        0.346
+1D-CNN          0.904               6772.670            9776.791                   100.034   3136715   38.140        0.005
+   SVM          0.802                  5.401               7.184                  1098.096    452766    4.520        0.093
