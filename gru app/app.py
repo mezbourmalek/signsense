@@ -32,7 +32,7 @@ sys.path.insert(0, HERE)
 
 # ---------------------------------------------------------------- settings
 CAMERA_INDEX = 0
-MODEL_PATH = os.path.join(ROOT, "models", "model.keras")   # ask ML Engineer 1 for the real file
+MODEL_PATH = os.path.join(ROOT, "models", "best_gru.keras")  # ask ML Engineer 1 for the real file
 SMOOTH_AGREE, SMOOTH_THRESHOLD, SMOOTH_COOLDOWN = 5, 0.7, 1.5
 SIGNER_NAME = "signer1"
 PREDICT_EVERY = 2          # run the model every N frames (saves CPU)
