@@ -31,7 +31,7 @@ sys.path.insert(0, ROOT)   # config.py and features.py live in the repo root
 sys.path.insert(0, HERE)
 
 # ---------------------------------------------------------------- settings
-CAMERA_INDEX = 1
+CAMERA_INDEX = 0
 MODEL_PATH = os.path.join(ROOT, "models", "best_gru.keras")  # ask ML Engineer 1 for the real file
 PREDICT_EVERY = 2          # run the model every N frames (saves CPU)
 HAND_MEMORY = 10           # a hand seen in the last N frames counts as "active" (gates the model)

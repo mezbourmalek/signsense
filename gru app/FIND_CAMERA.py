@@ -6,7 +6,7 @@ import time
 import cv2
 
 for name, backend in [("DSHOW", cv2.CAP_DSHOW), ("MSMF", cv2.CAP_MSMF)]:
-    cap = cv2.VideoCapture(1, backend)
+    cap = cv2.VideoCapture(0, backend)
     ok = False
     start = time.time()
     while cap.isOpened() and time.time() - start < 5:

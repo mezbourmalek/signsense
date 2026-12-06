@@ -7,7 +7,7 @@ os.environ["GLOG_minloglevel"] = "2"
 import time
 import cv2
 
-CAMERA_INDEX = 1
+CAMERA_INDEX = 0
 
 # 1) افتح الكاميرا أولاً (قبل MediaPipe)
 cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_DSHOW)
