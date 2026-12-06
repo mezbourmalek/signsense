@@ -1,13 +1,13 @@
 """SignSense live demo (App Engineer).
 
 Run from the repo root:   python app/app.py
-Keys: q quit | r reset sentence | t toggle test mode | SPACE record (test mode)
+Keys: q quit | r reset sentence + unlock | t toggle test mode | SPACE record (test mode)
       s toggle speech (optional: pip install pyttsx3)
 
 Pipeline:
   webcam -> MediaPipe Holistic -> features.extract_from_mediapipe (144 values/frame)
   -> rolling buffer -> features.preprocess_sample ([30, 144]) -> model
-  -> smoothing.Smoother -> display
+  -> smoothing.Smoother (vote + lock + re-arm) -> display
 
 Team contract: ALL preprocessing comes from features.py. Nothing is re-implemented here.
 The class order comes from config.WORDS (same order as the training labels).
@@ -31,12 +31,17 @@ sys.path.insert(0, ROOT)   # config.py and features.py live in the repo root
 sys.path.insert(0, HERE)
 
 # ---------------------------------------------------------------- settings
-CAMERA_INDEX = 0
+CAMERA_INDEX = 1
 MODEL_PATH = os.path.join(ROOT, "models", "best_gru.keras")  # ask ML Engineer 1 for the real file
-SMOOTH_AGREE, SMOOTH_THRESHOLD, SMOOTH_COOLDOWN = 5, 0.7, 1.5
-SIGNER_NAME = "signer1"
 PREDICT_EVERY = 2          # run the model every N frames (saves CPU)
-HAND_MEMORY = 10           # a hand seen in the last N frames counts as "active"
+HAND_MEMORY = 10           # a hand seen in the last N frames counts as "active" (gates the model)
+
+# --- Stability / lock settings (tune these) ---
+SMOOTH_AGREE = 5           # identical confident predictions needed to accept a sign
+SMOOTH_THRESHOLD = 0.7     # minimum confidence for a prediction to count as a vote
+SMOOTH_TOLERANCE = 0       # outlier predictions tolerated inside the vote window
+HAND_RELEASE_SECONDS = 0.8 # hands must be gone this long (continuously) to re-arm
+SIGNER_NAME = "signer1"
 
 
 def open_camera(index=CAMERA_INDEX, warmup_seconds=5):
@@ -89,23 +94,27 @@ def load_model(n_classes):
     return DummyModel(n_classes)
 
 
-def draw_ui(display, word, conf, top3, fps, sentence, status, test_info):
+def draw_ui(display, shown_word, conf, status, hint, fps, sentence, test_info):
+    """Only the accepted sign (or a status message) is shown. No raw predictions."""
     h, w = display.shape[:2]
-    cv2.rectangle(display, (0, 0), (w, 110), (30, 30, 30), -1)
+    cv2.rectangle(display, (0, 0), (w, 95), (30, 30, 30), -1)
     cv2.putText(display, f"FPS: {fps:.0f}", (w - 130, 28),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-    title = f"{word}  ({conf * 100:.0f}%)" if word else status
-    cv2.putText(display, title, (10, 35), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-    cv2.rectangle(display, (10, 48), (260, 62), (80, 80, 80), 1)
-    cv2.rectangle(display, (10, 48), (10 + int(250 * conf), 62), (0, 200, 0), -1)
-    if top3:
-        text = "   ".join(f"{n} {p * 100:.0f}%" for n, p in top3)
-        cv2.putText(display, text, (10, 90), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1)
+    if shown_word:
+        cv2.putText(display, f"Recognized: {shown_word.upper()}", (10, 38),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+        cv2.rectangle(display, (10, 50), (260, 64), (80, 80, 80), 1)
+        cv2.rectangle(display, (10, 50), (10 + int(250 * conf), 64), (0, 200, 0), -1)
+    else:
+        cv2.putText(display, status, (10, 38),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+    if hint:
+        cv2.putText(display, hint, (10, 86), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 165, 255), 2)
     cv2.rectangle(display, (0, h - 45), (w, h), (30, 30, 30), -1)
     cv2.putText(display, "Sentence: " + " ".join(sentence), (10, h - 15),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
     if test_info:
-        cv2.putText(display, test_info, (10, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 2)
+        cv2.putText(display, test_info, (10, 130), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 2)
 
 
 def main():
@@ -123,13 +132,12 @@ def main():
 
     labels = list(config.WORDS)
     model = load_model(len(labels))
-    smoother = Smoother(SMOOTH_AGREE, SMOOTH_THRESHOLD, SMOOTH_COOLDOWN)
+    smoother = Smoother(SMOOTH_AGREE, SMOOTH_THRESHOLD, HAND_RELEASE_SECONDS, SMOOTH_TOLERANCE)
 
     buffer = deque(maxlen=config.SEQUENCE_LENGTH)   # last 30 frames of 144 values
     hand_recent = deque(maxlen=HAND_MEMORY)
     sentence, test, tts, speak = [], None, None, False
-    word, conf, top3, status = "", 0.0, [], "waiting..."
-    last_word, last_conf = "", 0.0
+    last_word, last_conf = "", 0.0                  # raw last prediction (test mode only, never displayed)
     frame_count, failures, prev = 0, 0, time.time()
 
     mp_holistic = mp.solutions.holistic
@@ -151,24 +159,27 @@ def main():
             # RAW image to MediaPipe (never flip before it: left/right hands would swap)
             results = holistic.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
             buffer.append(extract_from_mediapipe(results))
-            hand_recent.append(results.left_hand_landmarks is not None or
-                               results.right_hand_landmarks is not None)
+            hands_now = (results.left_hand_landmarks is not None or
+                         results.right_hand_landmarks is not None)
+            hand_recent.append(hands_now)
             active = any(hand_recent)
 
-            if not active:
-                word, conf, top3, status = "", 0.0, [], "waiting..."
-                smoother.reset()
+            # Re-arm only after hands were gone for HAND_RELEASE_SECONDS in a row.
+            # Then drop the old frames so the next sign starts from a clean buffer.
+            if smoother.tick(hands_now):
+                buffer.clear()
+
+            if smoother.locked or not active:
+                pass                                   # locked: ignore the model; no hands: nothing to analyse
             elif len(buffer) < config.SEQUENCE_LENGTH:
-                word, conf, top3, status = "", 0.0, [], "collecting frames..."
+                pass                                   # still collecting frames ("Analyzing...")
             elif frame_count % PREDICT_EVERY == 0:
                 sample = np.asarray(buffer, dtype=np.float32)          # [30, 144], NaN allowed
                 x = preprocess_sample(sample)[None, ...]               # [1, 30, 144]
                 probs = np.asarray(model.predict(x, verbose=0)[0])
-                best = np.argsort(probs)[::-1][:3]
-                top3 = [(labels[i], float(probs[i])) for i in best]
-                word, conf = top3[0]
-                last_word, last_conf = word, conf
-                accepted = smoother.update(word, conf)
+                best = int(np.argmax(probs))
+                last_word, last_conf = labels[best], float(probs[best])
+                accepted = smoother.update(last_word, last_conf)
                 if accepted and test is None:
                     sentence.append(accepted)
                     print("Accepted:", accepted, flush=True)
@@ -185,12 +196,21 @@ def main():
             fps = 1 / max(now - prev, 1e-6)
             prev = now
 
+            # ---- what the user sees: ONE state at a time
+            if smoother.locked:
+                shown_word, conf, status = smoother.word, smoother.conf, ""
+                hint = "Remove hands for next sign"
+            elif active:
+                shown_word, conf, status, hint = "", 0.0, "Analyzing...", ""
+            else:
+                shown_word, conf, status, hint = "", 0.0, "Waiting for sign", ""
+
             display = cv2.flip(frame, 1)   # mirror ONLY the displayed copy
             test_info = None
             if test:
                 test_info = (f"TEST target: {test.target.upper()}  [SPACE=record]  "
                              f"acc {test.accuracy() * 100:.0f}% ({len(test.rows)})")
-            draw_ui(display, word, conf, top3, fps, sentence, status, test_info)
+            draw_ui(display, shown_word, conf, status, hint, fps, sentence, test_info)
             cv2.imshow("SignSense (q to quit)", display)
 
             key = cv2.waitKey(1) & 0xFF
