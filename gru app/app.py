@@ -6,8 +6,11 @@ Keys: q quit | r reset sentence | t toggle test mode | SPACE record (test mode)
 
 Pipeline:
   webcam -> MediaPipe Holistic -> features.extract_from_mediapipe (144 values/frame)
-  -> rolling buffer -> features.preprocess_sample ([30, 144]) -> model
+  -> rolling buffer -> features.preprocess_sample ([30, 144]) -> 1D-CNN (average of 5 models)
   -> smoothing.Smoother -> display
+
+Models: models/B2_seed100.keras ... B2_seed104.keras (final 1D-CNN, raw input [30, 144]:
+the model needs NO extra preprocessing, exactly what features.preprocess_sample returns).
 
 Team contract: ALL preprocessing comes from features.py. Nothing is re-implemented here.
 The class order comes from config.WORDS (same order as the training labels).
@@ -32,7 +35,10 @@ sys.path.insert(0, HERE)
 
 # ---------------------------------------------------------------- settings
 CAMERA_INDEX = 0
-MODEL_PATH = os.path.join(ROOT, "models", "best_gru.keras")  # ask ML Engineer 1 for the real file
+MODEL_DIR = os.path.join(ROOT, "Model results", "1D-CNN")
+MODEL_FILES = [f"B2_seed{s}.keras" for s in (100, 101, 102, 103, 104)]   # final 1D-CNN, 5 seeds
+USE_ENSEMBLE = True        # True: average of the 5 models (more accurate, ~5x more compute)
+                           # False: only the first model (faster, if the FPS is too low)
 SMOOTH_AGREE, SMOOTH_THRESHOLD, SMOOTH_COOLDOWN = 5, 0.7, 1.5
 SIGNER_NAME = "signer1"
 PREDICT_EVERY = 2          # run the model every N frames (saves CPU)
@@ -76,17 +82,64 @@ class DummyModel:
         return np.random.dirichlet(np.ones(self.n))[None, :]
 
 
-def load_model(n_classes):
-    if os.path.exists(MODEL_PATH):
-        try:
-            from tensorflow import keras
-            print("Loading model:", MODEL_PATH, flush=True)
-            return keras.models.load_model(MODEL_PATH)
-        except Exception as err:   # PyTorch model, or TF problem: ask ML Engineer 1
-            print(f"[WARN] Could not load the model ({err}). Using the dummy model.", flush=True)
-    else:
-        print("[WARN] No model file found: using the dummy model.", flush=True)
-    return DummyModel(n_classes)
+class EnsembleModel:
+    """Average of the probabilities of several Keras models.
+    Same interface as a single model: predict(x) -> array (1, n_classes)."""
+
+    def __init__(self, models):
+        self.models = models
+
+    def predict(self, x, verbose=0):
+        import numpy as np
+        # calling the model directly is much faster than model.predict() for one sample
+        outs = [np.asarray(m(x, training=False)) for m in self.models]
+        return np.mean(outs, axis=0)
+
+
+
+def load_model(n_classes, input_shape):
+    paths = [os.path.join(MODEL_DIR, f) for f in MODEL_FILES]
+
+    missing = [p for p in paths if not os.path.isfile(p)]
+    if missing:
+        raise FileNotFoundError(
+            "Missing B2 models:\n" + "\n".join(missing)
+        )
+
+    import numpy as np
+    from tensorflow import keras
+
+    models = []
+
+    for p in paths:
+        print("Loading model:", os.path.basename(p), flush=True)
+
+        m = keras.models.load_model(p, compile=False)
+
+        if tuple(m.input_shape[1:]) != tuple(input_shape):
+            raise ValueError(
+                f"Wrong input shape in {p}: {m.input_shape}"
+            )
+
+        if int(m.output_shape[-1]) != n_classes:
+            raise ValueError(
+                f"Wrong number of classes in {p}: {m.output_shape}"
+            )
+
+        models.append(m)
+
+    model = EnsembleModel(models)
+
+    model.predict(
+        np.zeros((1, *input_shape), dtype=np.float32)
+    )
+
+    print(
+        f"[OK] Loaded all {len(models)} B2 models successfully.",
+        flush=True
+    )
+
+    return model
 
 
 def draw_ui(display, word, conf, top3, fps, sentence, status, test_info):
@@ -122,7 +175,8 @@ def main():
     from test_mode import TestSession
 
     labels = list(config.WORDS)
-    model = load_model(len(labels))
+    print("Classes (must match the training label order):", labels, flush=True)
+    model = load_model(len(labels), (config.SEQUENCE_LENGTH, config.FEATURES_PER_FRAME))
     smoother = Smoother(SMOOTH_AGREE, SMOOTH_THRESHOLD, SMOOTH_COOLDOWN)
 
     buffer = deque(maxlen=config.SEQUENCE_LENGTH)   # last 30 frames of 144 values
@@ -150,6 +204,10 @@ def main():
 
             # RAW image to MediaPipe (never flip before it: left/right hands would swap)
             results = holistic.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            print(
+                "Left:", results.left_hand_landmarks is not None,
+                "| Right:", results.right_hand_landmarks is not None
+            )
             buffer.append(extract_from_mediapipe(results))
             hand_recent.append(results.left_hand_landmarks is not None or
                                results.right_hand_landmarks is not None)
@@ -161,14 +219,54 @@ def main():
             elif len(buffer) < config.SEQUENCE_LENGTH:
                 word, conf, top3, status = "", 0.0, [], "collecting frames..."
             elif frame_count % PREDICT_EVERY == 0:
-                sample = np.asarray(buffer, dtype=np.float32)          # [30, 144], NaN allowed
-                x = preprocess_sample(sample)[None, ...]               # [1, 30, 144]
+                #sample = np.asarray(buffer, dtype=np.float32)          # [30, 144], NaN allowed
+                #x = preprocess_sample(sample)[None, ...]           # [1, 30, 144]
+                #probs = np.asarray(model.predict(x, verbose=0)[0])
+
+
+                sample = np.asarray(buffer, dtype=np.float32)
+
+                # DEBUG: Before preprocessing
+                print("\n========== BEFORE PREPROCESSING ==========")
+
+                left = sample[:, :config.HAND_LANDMARKS * 3]
+                right = sample[:, config.HAND_LANDMARKS * 3:config.HAND_LANDMARKS * 6]
+
+                print("Left hand valid:", np.isfinite(left).sum(), "/", left.size)
+                print("Right hand valid:", np.isfinite(right).sum(), "/", right.size)
+                print("Total valid:", np.isfinite(sample).sum(), "/", sample.size)
+
+                # Apply the original preprocessing
+                processed = preprocess_sample(sample)
+
+                # DEBUG: After preprocessing
+                print("\n========== AFTER PREPROCESSING ==========")
+
+                left_p = processed[:, :config.HAND_LANDMARKS * 3]
+                right_p = processed[:, config.HAND_LANDMARKS * 3:config.HAND_LANDMARKS * 6]
+
+                print("Left hand zeros:", np.mean(left_p == 0) * 100, "%")
+                print("Right hand zeros:", np.mean(right_p == 0) * 100, "%")
+                print("Total zeros:", np.mean(processed == 0) * 100, "%")
+
+                x = processed[None, ...]
                 probs = np.asarray(model.predict(x, verbose=0)[0])
+
+
+
+
+
                 best = np.argsort(probs)[::-1][:3]
                 top3 = [(labels[i], float(probs[i])) for i in best]
                 word, conf = top3[0]
                 last_word, last_conf = word, conf
                 accepted = smoother.update(word, conf)
+                print(
+                    f"Prediction: {word} ({conf:.2f}) | "
+                    f"Recent: {list(smoother.recent)} | "
+                    f"Locked: {smoother.locked} | "
+                    f"Accepted: {accepted}"
+                )
                 if accepted and test is None:
                     sentence.append(accepted)
                     print("Accepted:", accepted, flush=True)
