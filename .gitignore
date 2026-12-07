@@ -242,3 +242,12 @@ mp_env/
 # Vidéos et enregistrements webcam
 *.mp4
 *.avi
+
+# Ignore local copies removed from this branch
+/evaluation/
+/Model results/1D-CNN/1D-CNN_notebook.ipynb
+/Model results/1D-CNN/cnn_ens_seed0.keras
+/Model results/1D-CNN/cnn_ens_seed1.keras
+/Model results/1D-CNN/cnn_ens_seed2.keras
+/Model results/1D-CNN/cnn_ens_seed3.keras
+/Model results/1D-CNN/cnn_ens_seed4.keras
