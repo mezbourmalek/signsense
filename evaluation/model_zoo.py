@@ -9,7 +9,7 @@ Every predictor has:
 Models:
     LSTM    best_lstm.keras
     GRU     best_gru.keras
-    1D-CNN  ensemble of cnn_ens_seed0..4.keras
+    1D-CNN  ensemble of B2_seed100..104.keras
             (probabilities are averaged)
     SVM     svm_model.joblib
 
@@ -32,7 +32,7 @@ import numpy as np
 
 import data_loader
 import eval_config as ec
-from utils_eval import cnn_prep, get_logger, out_dir, safe_name, save_json
+from utils_eval import get_logger, out_dir, safe_name, save_json
 
 
 log = get_logger("model_zoo")
@@ -174,11 +174,10 @@ class KerasPredictor:
 # CNN models run in the dedicated Keras 3 environment.
 
 class ExternalCNNPredictor:
-    """Run the CNN ensemble in its dedicated Keras 3 environment."""
+    """Run the CNN B2 ensemble in its dedicated Keras 3 environment."""
 
-    def __init__(self, paths, scale_path):
+    def __init__(self, paths):
         self.paths = [str(p) for p in paths]
-        self.scale_path = str(scale_path)
 
         self.n_params = None
 
@@ -219,12 +218,10 @@ class ExternalCNNPredictor:
         """
         Predict all requested splits in one worker process.
         All five CNN models are loaded once by the worker.
-        """
 
-        scale = np.load(
-            self.scale_path,
-            allow_pickle=False
-        )
+        B2 models receive raw input with shape (N, 30, 144).
+        No additional preprocessing or scaling is applied here.
+        """
 
         with tempfile.TemporaryDirectory(
             prefix="signsense_cnn_"
@@ -233,10 +230,16 @@ class ExternalCNNPredictor:
             input_paths = {}
             output_paths = {}
 
-            # Prepare and save all requested splits.
+            # Save raw inputs for all requested splits.
             for split_name, X in inputs.items():
 
-                prepared = cnn_prep(X, scale)
+                prepared = np.asarray(X, dtype=np.float32)
+
+                if prepared.ndim != 3 or prepared.shape[1:] != (30, 144):
+                    raise ValueError(
+                        f"Invalid raw CNN input for {split_name}: "
+                        f"expected (N, 30, 144), got {prepared.shape}"
+                    )
 
                 input_path = os.path.join(
                     tmp,
@@ -608,11 +611,8 @@ def build_predictor(name):
     if name == "1D-CNN":
 
         paths = [
-            p for p in (
-                ec.find_file(f, required=False)
-                for f in ec.CNN_ENSEMBLE_FILES
-            )
-            if p
+            ec.find_cnn_file(f)
+            for f in ec.CNN_ENSEMBLE_FILES
         ]
 
         # Require all five CNN ensemble members.
@@ -637,10 +637,7 @@ def build_predictor(name):
             )
 
         # CNN models are loaded in the dedicated Keras 3 environment.
-        return ExternalCNNPredictor(
-            paths,
-            ec.find_file(ec.CNN_ENSEMBLE_SCALE)
-        )
+        return ExternalCNNPredictor(paths)
 
     if name == "SVM":
         return SVMPredictor(

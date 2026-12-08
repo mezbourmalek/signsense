@@ -110,6 +110,8 @@ def main(argv=None):
     ap.add_argument("--split", default="test", choices=["validation", "test"])
     ap.add_argument("--seeds", type=int, default=3, help="repeats for random perturbations")
     args = ap.parse_args(argv)
+    if args.seeds < 1:
+        ap.error("--seeds must be at least 1")
 
     out = out_dir("robustness")
     data = data_loader.load_splits()

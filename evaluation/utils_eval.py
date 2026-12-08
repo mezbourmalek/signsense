@@ -1,13 +1,19 @@
-"""Shared helpers used by all scripts.
-
-1. Results: out_dir, get_logger, save_json/csv/fig, df_to_markdown, set_seed.
-2. 1D-CNN (from your training notebook): cnn_prep (the 290-channel input), train_cnn_one
-   (your recipe, used by split_comparison.py to retrain the CNN).
-3. make_features for the SVM: found automatically inside your notebook (.ipynb) when it is
-   not in a .py file. To inspect what was extracted:
-       python utils_eval.py extract-features [notebook.ipynb]
-   (writes svm_features.py and tests it; if that file exists it is used instead).
 """
+Shared helpers used by all evaluation scripts.
+
+1. Results:
+   out_dir, get_logger, save_json/csv/fig, df_to_markdown, set_seed.
+
+2. SVM features:
+   Automatically extracts make_features from a project notebook
+   when svm_features.py is not available.
+
+   To inspect or extract the function:
+       python utils_eval.py extract-features [notebook.ipynb]
+
+   If svm_features.py exists, it is used instead.
+"""
+
 import ast
 import json
 import logging
@@ -18,81 +24,126 @@ from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
 
-import eval_config as ec  # noqa: E402
+import matplotlib.pyplot as plt
+import numpy as np
 
+import eval_config as ec
+
+
+# =============================================================================
+# Results and output directories
+# =============================================================================
 
 def out_dir(name):
-    """results/<name>/ - every script writes into its own folder."""
-    d = ec.RESULTS_DIR / name
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    """Return eval_results/<name>/ and create it if necessary."""
+    directory = ec.RESULTS_DIR / name
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
 
 
 def get_logger(name):
-    """Console + results/logs/<name>.log (one log file per script)."""
+    """Create a console + eval_results/logs/<name>.log logger."""
     logger = logging.getLogger(f"signsense.{name}")
+
     if logger.handlers:
         return logger
+
     logger.setLevel(logging.INFO)
     logger.propagate = False
-    fmt = logging.Formatter("%(asctime)s | %(levelname)s | %(message)s", "%H:%M:%S")
+
+    formatter = logging.Formatter(
+        "%(asctime)s | %(levelname)s | %(message)s",
+        "%H:%M:%S"
+    )
+
     log_dir = ec.RESULTS_DIR / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    fh = logging.FileHandler(log_dir / f"{name}.log", mode="a", encoding="utf-8")
-    fh.setFormatter(fmt)
-    sh = logging.StreamHandler()
-    sh.setFormatter(fmt)
-    logger.addHandler(fh)
-    logger.addHandler(sh)
+
+    file_handler = logging.FileHandler(
+        log_dir / f"{name}.log",
+        mode="a",
+        encoding="utf-8"
+    )
+    file_handler.setFormatter(formatter)
+
+    console_handler = logging.StreamHandler()
+    console_handler.setFormatter(formatter)
+
+    logger.addHandler(file_handler)
+    logger.addHandler(console_handler)
+
     return logger
 
 
 class _Encoder(json.JSONEncoder):
-    def default(self, o):
-        if isinstance(o, np.integer):
-            return int(o)
-        if isinstance(o, np.floating):
-            return None if np.isnan(o) else float(o)
-        if isinstance(o, np.ndarray):
-            return o.tolist()
-        return super().default(o)
+    """Convert NumPy values into JSON-compatible values."""
+
+    def default(self, obj):
+        if isinstance(obj, np.integer):
+            return int(obj)
+
+        if isinstance(obj, np.floating):
+            return None if np.isnan(obj) else float(obj)
+
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+
+        return super().default(obj)
 
 
 def save_json(obj, path):
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=2, cls=_Encoder)
+    """Save an object as a JSON file."""
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(obj, file, indent=2, cls=_Encoder)
 
 
 def save_csv(df, path):
+    """Save a DataFrame as a CSV file."""
     df.to_csv(path, index=False, encoding="utf-8")
 
 
 def df_to_markdown(df, floatfmt="{:.4f}"):
-    """Small markdown table writer (no extra dependency)."""
-    def fmt(v):
-        if isinstance(v, (float, np.floating)):
-            if np.isnan(v):
+    """Convert a DataFrame into a Markdown table."""
+
+    def fmt(value):
+        if isinstance(value, (float, np.floating)):
+            if np.isnan(value):
                 return "n/a"
-            return str(int(v)) if float(v).is_integer() and abs(v) >= 100 else floatfmt.format(v)
-        return str(v).replace("|", "/")
-    cols = [str(c) for c in df.columns]
-    lines = ["| " + " | ".join(cols) + " |", "|" + "|".join(["---"] * len(cols)) + "|"]
+
+            if float(value).is_integer() and abs(value) >= 100:
+                return str(int(value))
+
+            return floatfmt.format(value)
+
+        return str(value).replace("|", "/")
+
+    columns = [str(column) for column in df.columns]
+
+    lines = [
+        "| " + " | ".join(columns) + " |",
+        "|" + "|".join(["---"] * len(columns)) + "|"
+    ]
+
     for _, row in df.iterrows():
-        lines.append("| " + " | ".join(fmt(v) for v in row.values) + " |")
+        lines.append(
+            "| " + " | ".join(fmt(value) for value in row.values) + " |"
+        )
+
     return "\n".join(lines)
 
 
 def save_fig(fig, path):
+    """Save a Matplotlib figure and close it."""
     fig.savefig(path, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
 def set_seed(seed):
+    """Set random seeds for reproducibility."""
     random.seed(seed)
     np.random.seed(seed)
+
     try:
         import tensorflow as tf
         tf.keras.utils.set_random_seed(seed)
@@ -101,228 +152,341 @@ def set_seed(seed):
 
 
 def safe_name(name):
+    """Convert a name into a filesystem-friendly string."""
     return name.replace(" ", "_").replace("/", "_")
 
 
 # =============================================================================
-# 1D-CNN: input pipeline and training recipe (copied from your notebook)
+# SVM feature extraction from notebooks
 # =============================================================================
-CNN_BEST_CFG = dict(filters=96, kernel=5, spatial=0.2, drop=0.3, l2=1e-4, dense=64,
-                    smooth=0.0, lr=5e-4, batch=64, copies=3, aug=1.5)
-CNN_EPOCHS = 60
 
+_NB_SKIP = {
+    ".venv",
+    "venv",
+    ".git",
+    "__pycache__",
+    ".idea",
+    "node_modules",
+    ".ipynb_checkpoints",
+    "raw",
+    "results",
+    "eval_results"
+}
 
-def cnn_prep(X, s):
-    """X / s -> [X, masked frame differences, left-hand flag, right-hand flag] = 290 channels."""
-    X = np.asarray(X).astype(np.float32) / np.asarray(s, dtype=np.float32)
-    mL = (np.abs(X[:, :, :63]).sum(2) > 0).astype(np.float32)
-    mR = (np.abs(X[:, :, 63:126]).sum(2) > 0).astype(np.float32)
-    m = np.concatenate([np.repeat(mL[..., None], 63, 2),
-                        np.repeat(mR[..., None], 63, 2),
-                        np.ones((*X.shape[:2], 18), np.float32)], 2)
-    d = np.zeros_like(X)
-    d[:, 1:] = (X[:, 1:] - X[:, :-1]) * m[:, 1:] * m[:, :-1]
-    return np.concatenate([X, d, mL[..., None], mR[..., None]], 2)
+_SAFE_CALLS = {
+    "np",
+    "numpy",
+    "math",
+    "range",
+    "len",
+    "int",
+    "float",
+    "tuple",
+    "list",
+    "dict",
+    "set",
+    "slice",
+    "sorted",
+    "abs",
+    "min",
+    "max",
+    "sum"
+}
 
-
-def _set_aug(strength):
-    import augment
-    augment.SCALE_RANGE = (1 - 0.1 * strength, 1 + 0.1 * strength)
-    augment.SHIFT_MAX = 0.1 * strength
-    augment.ROTATION_MAX_DEG = 10.0 * strength
-    augment.NOISE_SIGMA = 0.01 * strength
-    augment.SPEED_RANGE = (1 - 0.2 * strength, 1 + 0.25 * strength)
-
-
-def _conv_block(x, f, k, l2):
-    from tensorflow.keras import layers, regularizers
-    x = layers.Conv1D(f, k, padding="same", kernel_regularizer=regularizers.l2(l2))(x)
-    x = layers.BatchNormalization()(x)
-    return layers.Activation("relu")(x)
-
-
-def _build_cnn(T, C, n_classes, cfg, total_steps):
-    from tensorflow import keras
-    from tensorflow.keras import layers, regularizers
-    f, l2 = cfg["filters"], cfg["l2"]
-    inp = layers.Input((T, C))
-    x = inp
-    for filt, k in [(f, cfg["kernel"]), (2 * f, 3)]:
-        x = _conv_block(x, filt, k, l2)
-        x = _conv_block(x, filt, k, l2)
-        x = layers.MaxPool1D(2)(x)
-        x = layers.SpatialDropout1D(cfg["spatial"])(x)
-    x = _conv_block(x, 4 * f, 3, l2)
-    x = layers.Concatenate()([layers.GlobalAveragePooling1D()(x), layers.GlobalMaxPooling1D()(x)])
-    x = layers.Dropout(cfg["drop"])(x)
-    x = layers.Dense(cfg["dense"], activation="relu", kernel_regularizer=regularizers.l2(l2))(x)
-    x = layers.Dropout(max(cfg["drop"] - 0.1, 0.2))(x)
-    out = layers.Dense(n_classes, activation="softmax")(x)
-    model = keras.Model(inp, out)
-    lr = keras.optimizers.schedules.CosineDecay(cfg["lr"], decay_steps=total_steps, alpha=0.01)
-    model.compile(optimizer=keras.optimizers.Adam(lr),
-                  loss=keras.losses.CategoricalCrossentropy(label_smoothing=cfg["smooth"]),
-                  metrics=["accuracy"])
-    return model
-
-
-def train_cnn_one(cfg, X_raw, y_raw, eval_sets, epochs, seed):
-    """Your train_one: returns (model, [proba for each set in eval_sets], scale)."""
-    import gc
-    from augment import augment_batch
-    from tensorflow import keras
-    keras.utils.set_random_seed(seed)
-    _set_aug(cfg["aug"])
-    X_aug, y_aug = augment_batch(X_raw, y_raw, copies=cfg["copies"], seed=seed)
-    Xa, ya = np.concatenate([X_raw, X_aug]), np.concatenate([y_raw, y_aug])
-    s = X_raw.reshape(-1, ec.N_FEATURES).std(0).astype(np.float32) + 1e-6  # training data only
-    Pa = cnn_prep(Xa, s)
-    Ya = keras.utils.to_categorical(ya, ec.N_CLASSES)
-    steps = epochs * int(np.ceil(len(Pa) / cfg["batch"]))
-    model = _build_cnn(Pa.shape[1], Pa.shape[2], ec.N_CLASSES, cfg, steps)
-    model.fit(Pa, Ya, epochs=epochs, batch_size=cfg["batch"], verbose=0)
-    probs = [model.predict(cnn_prep(Xe, s), verbose=0) for Xe in eval_sets]
-    keras.backend.clear_session()
-    gc.collect()
-    return model, probs, s
-
-
-# =============================================================================
-# make_features for the SVM, extracted from a notebook
-# =============================================================================
-_NB_SKIP = {".venv", "venv", ".git", "__pycache__", ".idea", "node_modules",
-            ".ipynb_checkpoints", "raw", "results"}
-_SAFE_CALLS = {"np", "numpy", "math", "range", "len", "int", "float", "tuple", "list", "dict",
-               "set", "slice", "sorted", "abs", "min", "max", "sum"}
 _TARGET = "make_features"
 
 
 def find_notebooks(root):
-    """Notebooks under root that define make_features, newest first."""
+    """Find notebooks defining make_features, newest first."""
     hits = []
-    for p in Path(root).rglob("*.ipynb"):
-        if _NB_SKIP & set(p.parts):
+
+    for path in Path(root).rglob("*.ipynb"):
+        if _NB_SKIP.intersection(path.parts):
             continue
+
         try:
-            if "def " + _TARGET + "(" in p.read_text(encoding="utf-8", errors="ignore"):
-                hits.append(p)
+            content = path.read_text(
+                encoding="utf-8",
+                errors="ignore"
+            )
+
+            if f"def {_TARGET}(" in content:
+                hits.append(path)
+
         except OSError:
             pass
-    return sorted(hits, key=lambda p: p.stat().st_mtime, reverse=True)
+
+    return sorted(
+        hits,
+        key=lambda path: path.stat().st_mtime,
+        reverse=True
+    )
 
 
 def _code_cells(path):
-    nb = json.loads(Path(path).read_text(encoding="utf-8"))
-    for cell in nb.get("cells", []):
+    """Yield Python source from code cells in a notebook."""
+    notebook = json.loads(
+        Path(path).read_text(encoding="utf-8")
+    )
+
+    for cell in notebook.get("cells", []):
         if cell.get("cell_type") != "code":
             continue
-        src = cell["source"]
-        src = "".join(src) if isinstance(src, list) else src
-        yield "\n".join(l for l in src.splitlines() if not l.lstrip().startswith(("%", "!")))
+
+        source = cell["source"]
+        source = "".join(source) if isinstance(source, list) else source
+
+        # Ignore notebook-specific commands.
+        source = "\n".join(
+            line
+            for line in source.splitlines()
+            if not line.lstrip().startswith(("%", "!"))
+        )
+
+        yield source
 
 
 def _names(node):
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    """Return all variable names referenced by an AST node."""
+    return {
+        item.id
+        for item in ast.walk(node)
+        if isinstance(item, ast.Name)
+    }
 
 
 def _safe_value(value):
-    """Assignments that load data or train something are not copied."""
-    for n in ast.walk(value):
-        if isinstance(n, ast.Call):
-            root = n.func
-            while isinstance(root, ast.Attribute):
-                root = root.value
-            if not (isinstance(root, ast.Name) and root.id in _SAFE_CALLS):
-                return False
+    """Allow only simple assignments without unsafe function calls."""
+    for node in ast.walk(value):
+        if not isinstance(node, ast.Call):
+            continue
+
+        root = node.func
+
+        while isinstance(root, ast.Attribute):
+            root = root.value
+
+        if not (
+            isinstance(root, ast.Name)
+            and root.id in _SAFE_CALLS
+        ):
+            return False
+
     return True
 
 
 def build_feature_source(path):
-    """Source code of make_features plus the helpers, constants and imports it needs."""
-    defs, imports, order = {}, {}, 0
-    for src in _code_cells(path):
+    """
+    Extract make_features and its required helpers,
+    constants and imports from a notebook.
+    """
+    definitions = {}
+    imports = {}
+    order = 0
+
+    for source in _code_cells(path):
         try:
-            tree = ast.parse(src)
+            tree = ast.parse(source)
         except SyntaxError:
             continue
+
         for node in tree.body:
-            text, order = ast.get_source_segment(src, node), order + 1
+            source_text = ast.get_source_segment(source, node)
+            order += 1
+
             if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-                defs[node.name] = (order, text, node)
+                definitions[node.name] = (
+                    order,
+                    source_text,
+                    node
+                )
+
             elif isinstance(node, ast.Assign) and _safe_value(node.value):
-                for t in node.targets:
-                    for n in ast.walk(t):
-                        if isinstance(n, ast.Name):
-                            defs[n.id] = (order, text, node)
+                for target in node.targets:
+                    for item in ast.walk(target):
+                        if isinstance(item, ast.Name):
+                            definitions[item.id] = (
+                                order,
+                                source_text,
+                                node
+                            )
+
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                for a in node.names:
-                    imports[(a.asname or a.name).split(".")[0]] = (order, text)
-    if _TARGET not in defs:
+                for alias in node.names:
+                    imports[
+                        (alias.asname or alias.name).split(".")[0]
+                    ] = (
+                        order,
+                        source_text
+                    )
+
+    if _TARGET not in definitions:
         raise ValueError(f"{_TARGET} not found in {path}")
-    need_defs, need_imports, todo = {}, {}, [_TARGET]
-    while todo:
-        name = todo.pop()
-        if name in need_defs or name not in defs:
+
+    required_definitions = {}
+    required_imports = {}
+    pending = [_TARGET]
+
+    while pending:
+        name = pending.pop()
+
+        if name in required_definitions or name not in definitions:
             continue
-        need_defs[name] = defs[name]
-        for used in _names(defs[name][2]):
-            if used in defs and used not in need_defs:
-                todo.append(used)
-            if used in imports:
-                need_imports[used] = imports[used]
-    parts = [f"# Generated from {Path(path).name}", "import numpy as np"]
-    for _, text in sorted(need_imports.values()):
-        if text not in parts:
-            parts.append(text)
-    unique = {order: text for order, text, _ in need_defs.values()}
-    parts += [""] + [unique[k] + "\n" for k in sorted(unique)]
-    return "\n".join(parts), sorted(need_defs)
+
+        required_definitions[name] = definitions[name]
+
+        for used_name in _names(definitions[name][2]):
+
+            if (
+                used_name in definitions
+                and used_name not in required_definitions
+            ):
+                pending.append(used_name)
+
+            if used_name in imports:
+                required_imports[used_name] = imports[used_name]
+
+    parts = [
+        f"# Generated from {Path(path).name}",
+        "import numpy as np"
+    ]
+
+    for _, source_text in sorted(required_imports.values()):
+        if source_text not in parts:
+            parts.append(source_text)
+
+    unique_definitions = {
+        item[0]: item[1]
+        for item in required_definitions.values()
+    }
+
+    parts += [""]
+    parts += [
+        unique_definitions[key] + "\n"
+        for key in sorted(unique_definitions)
+    ]
+
+    return "\n".join(parts), sorted(required_definitions)
 
 
 def make_features_from_notebooks(root):
-    """Return make_features taken from the newest notebook under root that defines it, or None."""
+    """
+    Load make_features from the newest notebook that defines it.
+
+    Returns None if no suitable notebook is found.
+    """
     found = find_notebooks(root)
+
     if not found:
         return None
+
     code, _ = build_feature_source(found[0])
-    ns = {"__name__": "svm_features_from_notebook"}
-    exec(compile(code, str(found[0]), "exec"), ns)
-    get_logger("utils_eval").warning("make_features taken from notebook %s", found[0].name)
-    return ns[_TARGET]
+
+    namespace = {
+        "__name__": "svm_features_from_notebook"
+    }
+
+    exec(
+        compile(code, str(found[0]), "exec"),
+        namespace
+    )
+
+    get_logger("utils_eval").warning(
+        "make_features taken from notebook %s",
+        found[0].name
+    )
+
+    return namespace[_TARGET]
 
 
 def extract_features_cli(argv):
-    """python utils_eval.py extract-features [notebook.ipynb] : writes svm_features.py and tests it."""
-    nb = Path(argv[0]) if argv else None
-    if nb is None:
+    """
+    Extract make_features from a notebook.
+
+    Usage:
+        python utils_eval.py extract-features [notebook.ipynb]
+    """
+    notebook_path = Path(argv[0]) if argv else None
+
+    if notebook_path is None:
         found = find_notebooks(ec.PROJECT_DIR)
+
         if not found:
-            raise SystemExit("No notebook defining make_features found. Pass its path.")
-        nb = found[0]
-    code, names = build_feature_source(nb)
-    out = ec.PROJECT_DIR / "svm_features.py"
-    out.write_text(code, encoding="utf-8")
-    print(f"Wrote {out} ({', '.join(names)})")
+            raise SystemExit(
+                "No notebook defining make_features found. "
+                "Pass its path."
+            )
+
+        notebook_path = found[0]
+
+    code, names = build_feature_source(notebook_path)
+
+    output_path = ec.PROJECT_DIR / "svm_features.py"
+
+    output_path.write_text(
+        code,
+        encoding="utf-8"
+    )
+
+    print(
+        f"Wrote {output_path} ({', '.join(names)})"
+    )
+
     try:
-        ns = {}
-        exec(compile(code, str(out), "exec"), ns)
-        X = np.random.default_rng(0).normal(size=(3, ec.SEQ_LEN, ec.N_FEATURES)).astype(np.float32)
+        namespace = {}
+
+        exec(
+            compile(code, str(output_path), "exec"),
+            namespace
+        )
+
+        X = np.random.default_rng(0).normal(
+            size=(3, ec.SEQ_LEN, ec.N_FEATURES)
+        ).astype(np.float32)
+
         try:
-            o = np.asarray(ns[_TARGET](X))
-            assert o.ndim == 2 and len(o) == 3
+            output = np.asarray(
+                namespace[_TARGET](X)
+            )
+
+            assert output.ndim == 2 and len(output) == 3
+
             mode = "whole batch"
+
         except Exception:
-            o = np.stack([np.asarray(ns[_TARGET](w)).reshape(-1) for w in X])
+            output = np.stack([
+                np.asarray(
+                    namespace[_TARGET](sample)
+                ).reshape(-1)
+                for sample in X
+            ])
+
             mode = "one window at a time"
-        print(f"Test call OK ({mode}): output shape {o.shape}. Your SVM expects 872 features.")
+
+        print(
+            f"Test call OK ({mode}): "
+            f"output shape {output.shape}. "
+            "Your SVM expects 872 features."
+        )
+
     except Exception:
-        print("Written, but the test call failed: the function needs something from another cell. "
-              "Open svm_features.py and paste what is missing.\n")
+        print(
+            "Written, but the test call failed: "
+            "the function needs something from another cell. "
+            "Open svm_features.py and paste what is missing.\n"
+        )
+
         traceback.print_exc(file=sys.stdout)
 
 
+# =============================================================================
+# Command-line entry point
+# =============================================================================
+
 if __name__ == "__main__":
+
     if len(sys.argv) >= 2 and sys.argv[1] == "extract-features":
         extract_features_cli(sys.argv[2:])
+
     else:
         print(__doc__)

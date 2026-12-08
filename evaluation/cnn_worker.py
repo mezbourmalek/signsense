@@ -30,7 +30,7 @@ def main(manifest_path):
         Path(manifest_path).read_text(encoding="utf-8")
     )
 
-    # Load all five models. Any failure stops the entire CNN evaluation.
+    # Load all five B2 models.
     models = []
     total_params = 0
 
@@ -42,7 +42,7 @@ def main(manifest_path):
             model_path, compile=False
         )
 
-        if model.input_shape[1:] != (30, 290):
+        if model.input_shape[1:] != (30, 144):
             raise ValueError(
                 f"Unexpected CNN input shape in {model_path}: "
                 f"{model.input_shape}"
@@ -60,14 +60,16 @@ def main(manifest_path):
     if len(models) != 5:
         raise RuntimeError("Not all five CNN models were loaded.")
 
-    # Predict every requested split using the same loaded ensemble.
+    # Predict every requested split using raw input.
     for split_name, input_path in manifest["inputs"].items():
         X = np.load(input_path, allow_pickle=False)
 
-        if X.ndim != 3 or X.shape[1:] != (30, 290):
+        if X.ndim != 3 or X.shape[1:] != (30, 144):
             raise ValueError(
                 f"Invalid input for {split_name}: {X.shape}"
             )
+
+        X = np.asarray(X, dtype=np.float32)
 
         model_probabilities = []
 
@@ -77,7 +79,7 @@ def main(manifest_path):
             )
             model_probabilities.append(as_proba(prediction))
 
-        # Average the probabilities of the five models.
+        # Average probabilities across the five models.
         proba = np.mean(model_probabilities, axis=0)
         proba /= proba.sum(axis=1, keepdims=True)
 
