@@ -1,0 +1,284 @@
+{
+  "input_ablations": [
+    {
+      "model": "LSTM",
+      "ablation": "full_input",
+      "description": "nothing removed",
+      "accuracy": 0.8673218673218673,
+      "f1_macro": 0.8649983779495672
+    },
+    {
+      "model": "GRU",
+      "ablation": "full_input",
+      "description": "nothing removed",
+      "accuracy": 0.8796068796068796,
+      "f1_macro": 0.8778413411040835
+    },
+    {
+      "model": "1D-CNN",
+      "ablation": "full_input",
+      "description": "nothing removed",
+      "accuracy": 0.9262899262899262,
+      "f1_macro": 0.9262607896747918
+    },
+    {
+      "model": "SVM",
+      "ablation": "full_input",
+      "description": "nothing removed",
+      "accuracy": 0.8022113022113022,
+      "f1_macro": 0.8026540958174111
+    },
+    {
+      "model": "LSTM",
+      "ablation": "no_left_hand",
+      "description": "left hand set to 0",
+      "accuracy": 0.6425061425061425,
+      "f1_macro": 0.666939955082978
+    },
+    {
+      "model": "GRU",
+      "ablation": "no_left_hand",
+      "description": "left hand set to 0",
+      "accuracy": 0.6461916461916462,
+      "f1_macro": 0.6784284506062317
+    },
+    {
+      "model": "1D-CNN",
+      "ablation": "no_left_hand",
+      "description": "left hand set to 0",
+      "accuracy": 0.6941031941031941,
+      "f1_macro": 0.7220340257704306
+    },
+    {
+      "model": "SVM",
+      "ablation": "no_left_hand",
+      "description": "left hand set to 0",
+      "accuracy": 0.5786240786240786,
+      "f1_macro": 0.6155634093087335
+    },
+    {
+      "model": "LSTM",
+      "ablation": "no_right_hand",
+      "description": "right hand set to 0",
+      "accuracy": 0.32432432432432434,
+      "f1_macro": 0.36069042315804073
+    },
+    {
+      "model": "GRU",
+      "ablation": "no_right_hand",
+      "description": "right hand set to 0",
+      "accuracy": 0.3181818181818182,
+      "f1_macro": 0.37222473304037723
+    },
+    {
+      "model": "1D-CNN",
+      "ablation": "no_right_hand",
+      "description": "right hand set to 0",
+      "accuracy": 0.3366093366093366,
+      "f1_macro": 0.3850460543611455
+    },
+    {
+      "model": "SVM",
+      "ablation": "no_right_hand",
+      "description": "right hand set to 0",
+      "accuracy": 0.3058968058968059,
+      "f1_macro": 0.3561867919421387
+    },
+    {
+      "model": "LSTM",
+      "ablation": "no_hands",
+      "description": "both hands set to 0 (pose only)",
+      "accuracy": 0.09828009828009827,
+      "f1_macro": 0.041951067842694076
+    },
+    {
+      "model": "GRU",
+      "ablation": "no_hands",
+      "description": "both hands set to 0 (pose only)",
+      "accuracy": 0.085995085995086,
+      "f1_macro": 0.044363987490733545
+    },
+    {
+      "model": "1D-CNN",
+      "ablation": "no_hands",
+      "description": "both hands set to 0 (pose only)",
+      "accuracy": 0.10442260442260443,
+      "f1_macro": 0.06270122760628115
+    },
+    {
+      "model": "SVM",
+      "ablation": "no_hands",
+      "description": "both hands set to 0 (pose only)",
+      "accuracy": 0.08353808353808354,
+      "f1_macro": 0.020817692419612975
+    },
+    {
+      "model": "LSTM",
+      "ablation": "no_pose",
+      "description": "pose (shoulders/elbows/wrists) set to 0",
+      "accuracy": 0.7014742014742015,
+      "f1_macro": 0.7008579547052262
+    },
+    {
+      "model": "GRU",
+      "ablation": "no_pose",
+      "description": "pose (shoulders/elbows/wrists) set to 0",
+      "accuracy": 0.7764127764127764,
+      "f1_macro": 0.7729491778296299
+    },
+    {
+      "model": "1D-CNN",
+      "ablation": "no_pose",
+      "description": "pose (shoulders/elbows/wrists) set to 0",
+      "accuracy": 0.742014742014742,
+      "f1_macro": 0.72372300481427
+    },
+    {
+      "model": "SVM",
+      "ablation": "no_pose",
+      "description": "pose (shoulders/elbows/wrists) set to 0",
+      "accuracy": 0.05036855036855037,
+      "f1_macro": 0.006393762183235867
+    },
+    {
+      "model": "LSTM",
+      "ablation": "no_z",
+      "description": "z coordinate set to 0 (x,y only)",
+      "accuracy": 0.800982800982801,
+      "f1_macro": 0.7927232453464295
+    },
+    {
+      "model": "GRU",
+      "ablation": "no_z",
+      "description": "z coordinate set to 0 (x,y only)",
+      "accuracy": 0.8378378378378378,
+      "f1_macro": 0.8301797051801777
+    },
+    {
+      "model": "1D-CNN",
+      "ablation": "no_z",
+      "description": "z coordinate set to 0 (x,y only)",
+      "accuracy": 0.9004914004914005,
+      "f1_macro": 0.8972892541734212
+    },
+    {
+      "model": "SVM",
+      "ablation": "no_z",
+      "description": "z coordinate set to 0 (x,y only)",
+      "accuracy": 0.6314496314496314,
+      "f1_macro": 0.6092945374766565
+    },
+    {
+      "model": "LSTM",
+      "ablation": "first_half_only",
+      "description": "only first 50% of the sign",
+      "accuracy": 0.7886977886977887,
+      "f1_macro": 0.7892646129582209
+    },
+    {
+      "model": "GRU",
+      "ablation": "first_half_only",
+      "description": "only first 50% of the sign",
+      "accuracy": 0.7776412776412777,
+      "f1_macro": 0.7796059579773142
+    },
+    {
+      "model": "1D-CNN",
+      "ablation": "first_half_only",
+      "description": "only first 50% of the sign",
+      "accuracy": 0.8329238329238329,
+      "f1_macro": 0.8362521501904925
+    },
+    {
+      "model": "SVM",
+      "ablation": "first_half_only",
+      "description": "only first 50% of the sign",
+      "accuracy": 0.7162162162162162,
+      "f1_macro": 0.7207892994492158
+    },
+    {
+      "model": "LSTM",
+      "ablation": "second_half_only",
+      "description": "only last 50% of the sign",
+      "accuracy": 0.7702702702702703,
+      "f1_macro": 0.7627865772079455
+    },
+    {
+      "model": "GRU",
+      "ablation": "second_half_only",
+      "description": "only last 50% of the sign",
+      "accuracy": 0.7997542997542998,
+      "f1_macro": 0.7940332094894342
+    },
+    {
+      "model": "1D-CNN",
+      "ablation": "second_half_only",
+      "description": "only last 50% of the sign",
+      "accuracy": 0.8341523341523341,
+      "f1_macro": 0.8336753954701733
+    },
+    {
+      "model": "SVM",
+      "ablation": "second_half_only",
+      "description": "only last 50% of the sign",
+      "accuracy": 0.7321867321867321,
+      "f1_macro": 0.7327301678325047
+    },
+    {
+      "model": "LSTM",
+      "ablation": "middle_half_only",
+      "description": "only the middle 50% of the sign",
+      "accuracy": 0.8034398034398035,
+      "f1_macro": 0.8018436494494131
+    },
+    {
+      "model": "GRU",
+      "ablation": "middle_half_only",
+      "description": "only the middle 50% of the sign",
+      "accuracy": 0.8058968058968059,
+      "f1_macro": 0.8039382814976856
+    },
+    {
+      "model": "1D-CNN",
+      "ablation": "middle_half_only",
+      "description": "only the middle 50% of the sign",
+      "accuracy": 0.8378378378378378,
+      "f1_macro": 0.8391010212814358
+    },
+    {
+      "model": "SVM",
+      "ablation": "middle_half_only",
+      "description": "only the middle 50% of the sign",
+      "accuracy": 0.7665847665847666,
+      "f1_macro": 0.7700496730528855
+    },
+    {
+      "model": "LSTM",
+      "ablation": "shuffled_frames",
+      "description": "frame order randomised",
+      "accuracy": 0.7952497952497953,
+      "f1_macro": 0.7880722971763706
+    },
+    {
+      "model": "GRU",
+      "ablation": "shuffled_frames",
+      "description": "frame order randomised",
+      "accuracy": 0.7796887796887796,
+      "f1_macro": 0.7739928911208837
+    },
+    {
+      "model": "1D-CNN",
+      "ablation": "shuffled_frames",
+      "description": "frame order randomised",
+      "accuracy": 0.8689598689598689,
+      "f1_macro": 0.8673458433815613
+    },
+    {
+      "model": "SVM",
+      "ablation": "shuffled_frames",
+      "description": "frame order randomised",
+      "accuracy": 0.7174447174447174,
+      "f1_macro": 0.7100009418350944
+    }
+  ]
+}
