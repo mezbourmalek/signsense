@@ -1,0 +1,37 @@
+{
+  "LSTM": {
+    "files": [
+      "best_lstm.keras"
+    ],
+    "n_params": 91663,
+    "size_bytes": 1140410
+  },
+  "GRU": {
+    "files": [
+      "best_gru.keras"
+    ],
+    "n_params": 213519,
+    "size_bytes": 2602669
+  },
+  "1D-CNN": {
+    "type": "CNN ensemble (external Keras 3 process)",
+    "n_models": 5,
+    "files": [
+      "B2_seed100.keras",
+      "B2_seed101.keras",
+      "B2_seed102.keras",
+      "B2_seed103.keras",
+      "B2_seed104.keras"
+    ],
+    "tensorflow_version": "2.21.0",
+    "n_params": 1546955,
+    "size_bytes": 19088350
+  },
+  "SVM": {
+    "file": "svm_model.joblib",
+    "feature_mode": "make_features",
+    "proba_kind": "softmax(decision_function)",
+    "n_params": 452766,
+    "size_bytes": 4519515
+  }
+}
