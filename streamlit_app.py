@@ -69,10 +69,10 @@ MODEL_FILES = [
     "B2_seed104.keras",
 ]
 
-FRAME_WIDTH = 320
-FRAME_HEIGHT = 240
+FRAME_WIDTH = 640
+FRAME_HEIGHT = 480
 INFER_INTERVAL = 0.05
-END_SILENCE = 0.3      # seconds without hands = the sign has ended
+END_SILENCE = 0.6      # seconds without hands = the sign has ended
 MIN_SIGN_FRAMES = 6    # ignore very short detections
 MAX_SIGN_FRAMES = 150  # safety limit if hands never leave the picture
 MIN_CONFIDENCE = 0.7   # minimum confidence to add a word to the sentence
@@ -535,7 +535,7 @@ class SignSenseCamera:
 
             with mp.solutions.holistic.Holistic(
                 static_image_mode=False,
-                model_complexity=0,
+                model_complexity=1,
                 smooth_landmarks=True,
                 min_detection_confidence=0.5,
                 min_tracking_confidence=0.5
