@@ -1,4 +1,5 @@
 import sys
+import html
 import time
 import threading
 from pathlib import Path
@@ -44,6 +45,7 @@ sys.path.insert(0, str(APP_DIR))
 
 import config
 from features import extract_from_mediapipe, preprocess_sample
+from smoothing import Smoother
 
 
 # =========================================================
@@ -72,9 +74,11 @@ MODEL_FILES = [
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
 INFER_INTERVAL = 0.05
-END_SILENCE = 0.6      # seconds without hands = the sign has ended
-MIN_SIGN_FRAMES = 6    # ignore very short detections
-MAX_SIGN_FRAMES = 150  # safety limit if hands never leave the picture
+# Same recognition settings as app.py
+SMOOTH_AGREE = 3       # predictions in a row that must agree
+SMOOTH_COOLDOWN = 1.5
+PREDICT_EVERY = 5      # predict every N processed frames
+HAND_MEMORY = 10       # a hand seen in the last N frames counts as active
 MIN_CONFIDENCE = 0.7   # minimum confidence to add a word to the sentence
 
 
@@ -82,42 +86,33 @@ MIN_CONFIDENCE = 0.7   # minimum confidence to add a word to the sentence
 # STYLE
 # =========================================================
 
-st.markdown(
-    """
-    <style>
-    .block-container {
-        padding-top: 1.5rem;
-        padding-bottom: 2rem;
-        max-width: 1450px;
-    }
-
-    .result-card {
-        padding: 15px;
-        border: 1px solid rgba(128,128,128,.25);
-        border-radius: 12px;
-        margin-bottom: 12px;
-    }
-
-    .result-label {
-        color: #888;
-        font-size: 13px;
-        font-weight: bold;
-        text-transform: uppercase;
-    }
-
-    .sentence-card {
-        padding: 15px;
-        border: 1px solid rgba(128,128,128,.25);
-        border-radius: 12px;
-        min-height: 60px;
-        font-size: 20px;
-        font-weight: 600;
-        overflow-wrap: anywhere;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True
-)
+st.markdown("""<style>
+@import url('https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap');
+.stApp {background:#F6F7FB; color:#1B1F3B; font-family:'Atkinson Hyperlegible',system-ui,sans-serif;}
+header[data-testid="stHeader"] {background:transparent;}
+.block-container {max-width:1750px; padding:2.2rem 2.5rem;}
+.stApp h1,.stApp p,.stApp label,.stApp summary,.word,.caption {font-family:'Atkinson Hyperlegible',system-ui,sans-serif;}
+.stApp label p, [data-testid="stExpander"] * {color:#1B1F3B;}
+[data-testid="stExpander"] {background:#fff; border-radius:12px;}
+.stButton button {border-radius:10px; min-height:2.75rem;}
+.stButton button[kind="primary"] {background:#0F7F70; border-color:#0F7F70; color:#fff;}
+.stButton button[kind="secondary"] {background:#fff; color:#1B1F3B; border:1px solid #C9CDE3;}
+.title {font-size:46px; font-weight:700; line-height:1.1;}
+.sub {font-size:18px; color:#565B7E; margin:4px 0 8px;}
+.video, .idle {width:100%; aspect-ratio:4/3; max-height:72vh; border-radius:18px; background:#1B1F3B; display:block;}
+.video {object-fit:contain;}
+.idle {display:flex; align-items:center; justify-content:center; color:#E7E9F6; font-size:24px;}
+.caption {background:#1B1F3B; color:#fff; border-radius:14px; padding:18px 24px; margin-top:12px;
+  min-height:86px; font-size:34px; font-weight:700; text-align:center; overflow-wrap:anywhere;}
+.caption span {color:#AEB3D6; font-size:20px; font-weight:400;}
+.panel {background:#fff; border:1px solid #E1E4F2; border-radius:18px; padding:26px;}
+.word {font-size:60px; font-weight:700; line-height:1.1; margin-bottom:8px; overflow-wrap:anywhere;}
+.row {display:flex; justify-content:space-between; font-size:17px; margin:16px 0 6px;}
+.bar {height:10px; background:#E7E9F6; border-radius:5px; overflow:hidden;}
+.bar div {height:100%; background:#0F9D8A;}
+.note {font-size:15px; color:#565B7E; margin-top:10px;}
+.chip {display:inline-block; background:#E7E9F6; border-radius:20px; padding:6px 14px; margin:4px; font-size:16px;}
+</style>""", unsafe_allow_html=True)
 
 
 # =========================================================
@@ -221,10 +216,12 @@ class SignSenseCamera:
 
         self.frame_jpeg = None
 
-        # Frames of the sign being performed, and a finished sign
-        self.buffer = []
+        # The last 30 frames, and the window waiting to be predicted
+        self.buffer = deque(maxlen=SEQUENCE_LENGTH)
+        self.hand_recent = deque(maxlen=HAND_MEMORY)
+        self.frames_seen = 0
+        self.smoother = Smoother(SMOOTH_AGREE, MIN_CONFIDENCE, SMOOTH_COOLDOWN)
         self.pending = None
-        self.last_hand_time = None
 
         self.sentence = []
 
@@ -354,6 +351,10 @@ class SignSenseCamera:
                 cap.release()
                 continue
 
+            # Same picture size as app.py
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+
             success, test_frame = cap.read()
 
             if success and test_frame is not None:
@@ -478,16 +479,6 @@ class SignSenseCamera:
                         if landmarks is not None:
                             drawing.draw_landmarks(frame, landmarks, connections)
 
-                for text, y, color in (
-                    (status[:40], 22, (70, 230, 170)),
-                    (f"Video FPS: {current_fps:.1f}", 44, (255, 255, 255)),
-                    (f"mediapipe {mediapipe_ms:.0f} ms", 66, (0, 255, 255))
-                ):
-                    cv2.putText(
-                        frame, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.45, color, 1, cv2.LINE_AA
-                    )
-
                 encoded, jpeg = cv2.imencode(
                     ".jpg",
                     frame,
@@ -574,11 +565,11 @@ class SignSenseCamera:
                         self.results = results
                         self.mediapipe_ms = elapsed
 
-                        self._add_frame(features, has_hand, captured)
+                        self._add_frame(features, has_hand)
 
                         if has_hand:
                             self.camera_status = (
-                                f"Recording sign: {len(self.buffer)} frames"
+                                "Hands detected"
                             )
                         else:
                             self.camera_status = "Show your hands"
@@ -653,13 +644,17 @@ class SignSenseCamera:
 
         with self.lock:
 
+            # The hands left while the model was working
+            if not any(self.hand_recent):
+                return
+
             self.current_word = word
             self.confidence = confidence
             self.top_predictions = top_three
             self.infer_ms = elapsed
             self.prediction_status = f"Predicted from {len(sample)} frames"
 
-            if confidence >= MIN_CONFIDENCE:
+            if self.smoother.update(word, confidence):
 
                 self.confirmed_word = word
                 self.confirmed_confidence = confidence
@@ -667,33 +662,23 @@ class SignSenseCamera:
 
     # -----------------------------------------------------
 
-    def _add_frame(self, features, has_hand, now):
-        """Collect one whole sign: from hands appearing until they leave."""
+    def _add_frame(self, features, has_hand):
+        """Rolling window over the last 30 frames, as in app.py."""
 
-        if has_hand:
-            self.last_hand_time = now
+        self.buffer.append(features)
+        self.hand_recent.append(has_hand)
+        self.frames_seen += 1
 
-        # Once a sign has started, keep every frame (gaps included)
-        if has_hand or self.buffer:
-            self.buffer.append(features)
+        if not any(self.hand_recent):
+            self.smoother.reset()
+            self.pending = None
+            self.current_word = "Waiting..."
+            self.confidence = 0.0
+            self.top_predictions = []
 
-        if not self.buffer:
-            return
-
-        ended = now - self.last_hand_time >= END_SILENCE
-
-        if ended or len(self.buffer) >= MAX_SIGN_FRAMES:
-
-            frames = self.buffer
-
-            # Drop the empty frames after the hands left
-            while frames and np.isnan(frames[-1][:126]).all():
-                frames.pop()
-
-            if len(frames) >= MIN_SIGN_FRAMES:
-                self.pending = np.stack(frames)
-
-            self.buffer = []
+        elif (len(self.buffer) == SEQUENCE_LENGTH
+              and self.frames_seen % PREDICT_EVERY == 0):
+            self.pending = np.stack(self.buffer)
 
     # -----------------------------------------------------
 
@@ -735,6 +720,8 @@ class SignSenseCamera:
                 "fps": self.fps,
                 "infer_ms": self.infer_ms,
                 "buffer_size": len(self.buffer),
+                "added": self.smoother.locked,
+                "hands": any(self.hand_recent),
                 "frame_count": self.frame_count,
                 "frame_age": frame_age,
                 "jpeg_age": jpeg_age,
@@ -767,6 +754,8 @@ class SignSenseCamera:
         with self.lock:
 
             self.buffer.clear()
+            self.hand_recent.clear()
+            self.smoother.reset()
             self.pending = None
 
             self.last_infer_frame = -1
@@ -840,7 +829,7 @@ def start_stream_server():
 
                         last = jpeg
 
-                    time.sleep(0.03)
+                    time.sleep(0.065)   # about 15 pictures per second
 
             except ConnectionError:
                 pass
@@ -869,75 +858,46 @@ controller = st.session_state.signsense_camera
 
 
 # =========================================================
-# HEADER
+# PAGE
 # =========================================================
 
-st.title("🤟 SignSense")
-
-st.caption(
-    "American Sign Language — Live Recognition"
+st.markdown(
+    '<div class="title">🤟 SignSense</div>'
+    '<div class="sub">American Sign Language signs turned into words, live.</div>',
+    unsafe_allow_html=True
 )
-
-st.divider()
-
-
-# =========================================================
-# CAMERA CONTROLS
-# =========================================================
 
 controller = st.session_state.signsense_camera
+active = controller is not None and controller.is_active()
 
-active = (
-    controller is not None
-    and controller.is_active()
-)
+pick_col, button_col, _ = st.columns([1, 1.2, 4], vertical_alignment="bottom")
 
-camera_index = st.selectbox(
-    "Camera",
-    [0, 1, 2, 3],
-    key="signsense_camera_index",
-    disabled=active
-)
+with pick_col:
+    camera_index = st.selectbox(
+        "Camera", [0, 1, 2, 3],
+        key="signsense_camera_index", disabled=active
+    )
 
-if not active:
+with button_col:
 
-    if st.button(
-        "▶ Start camera",
-        key="signsense_start_camera",
-        type="primary",
-        use_container_width=True
-    ):
+    if not active:
 
-        if controller is not None:
+        if st.button("▶ Start camera", key="signsense_start_camera",
+                     type="primary", width="stretch"):
 
-            controller.stop()
+            if controller is not None:
+                controller.stop()
 
-            if controller.is_active():
+                if controller.is_active():
+                    st.error("The camera has not stopped yet. Wait a few seconds and try again.")
+                    st.stop()
 
-                st.error(
-                    "The previous camera threads have not stopped yet. "
-                    "Wait a few seconds and try again."
-                )
+            controller = SignSenseCamera(predict_function, camera_index)
+            st.session_state.signsense_camera = controller
+            controller.start()
+            st.rerun()
 
-                st.stop()
-
-        controller = SignSenseCamera(
-            predict_function,
-            camera_index
-        )
-
-        st.session_state.signsense_camera = controller
-
-        controller.start()
-        st.rerun()
-
-else:
-
-    if st.button(
-        "■ Stop camera",
-        key="signsense_stop_camera",
-        use_container_width=True
-    ):
+    elif st.button("■ Stop camera", key="signsense_stop_camera", width="stretch"):
 
         controller.stop()
 
@@ -947,190 +907,79 @@ else:
         st.rerun()
 
 
-# =========================================================
-# LIVE DASHBOARD
-# =========================================================
+def bar(value):
+    return f'<div class="bar"><div style="width:{value * 100:.0f}%"></div></div>'
 
-# Only the text results refresh here
-@st.fragment(run_every=0.5)
-def live_dashboard():
+
+@st.fragment(run_every=1.0)
+def caption_bar():
 
     controller = st.session_state.signsense_camera
 
     if controller is None:
+        return
 
-        st.info(
-            "Press Start camera to begin."
-        )
+    data = controller.get_data()
+    sentence = html.escape(" ".join(data["sentence"]))
 
+    st.markdown(
+        f'<div class="caption">{sentence or "<span>Your sentence will appear here</span>"}</div>',
+        unsafe_allow_html=True
+    )
+
+    undo_col, clear_col, reset_col = st.columns(3)
+
+    if undo_col.button("⌫ Undo", key="signsense_undo_word", width="stretch"):
+        controller.delete_last()
+
+    if clear_col.button("Clear sentence", key="signsense_clear_sentence", width="stretch"):
+        controller.clear_sentence()
+
+    if reset_col.button("Reset", key="signsense_reset_recognition", width="stretch"):
+        controller.reset_recognition()
+
+
+@st.fragment(run_every=1.0)
+def result_panel():
+
+    controller = st.session_state.signsense_camera
+
+    if controller is None:
         return
 
     data = controller.get_data()
 
-    with st.container():
+    if data["error"]:
+        st.error(data["error"])
 
-        st.caption(
-            data["camera_status"]
-        )
+    if data["added"]:
+        note = "Added. Lower your hands before the next sign."
+    elif data["hands"] and data["buffer_size"] < SEQUENCE_LENGTH:
+        note = f"Getting ready: {data['buffer_size']} of {SEQUENCE_LENGTH} frames."
+    elif data["hands"]:
+        note = "Keep signing until the word is added."
+    else:
+        note = "Show your hands."
 
-        if data["error"]:
-            st.error(data["error"])
+    score = data["confirmed_confidence"]
 
-        with st.expander("Camera diagnostics"):
+    if score > 0:
+        word = html.escape(data["confirmed"])
+        rows = f'<div class="row"><b>Confidence</b><span>{score * 100:.0f}%</span></div>{bar(score)}'
+    else:
+        word, rows = "...", ""
 
-            st.write(
-                f"Frames received: {data['frame_count']}"
-            )
+    st.markdown(
+        f'<div class="panel"><div class="word">{word}</div>'
+        f'<div class="note">{note}</div>{rows}</div>',
+        unsafe_allow_html=True
+    )
 
-            st.write(
-                f"Camera index: {data['camera_index']}"
-            )
-
-            st.write(
-                f"Camera thread alive: "
-                f"{data['camera_thread_alive']}"
-            )
-
-            st.write(
-                f"Inference thread alive: "
-                f"{data['inference_thread_alive']}"
-            )
-
-            if data["frame_age"] is not None:
-
-                st.write(
-                    f"Last frame age: "
-                    f"{data['frame_age']:.2f} seconds"
-                )
-
-            if data["jpeg_age"] is not None:
-
-                st.write(
-                    f"Last displayed image age: "
-                    f"{data['jpeg_age']:.2f} seconds"
-                )
-
-    # PREDICTIONS
-
-    with st.container():
-
-        st.subheader("Current prediction")
-
-        st.markdown(
-            f"## {data['word']}"
-        )
-
-        st.metric(
-            "Confidence",
-            f"{data['confidence'] * 100:.1f}%"
-        )
-
-        col1, col2 = st.columns(2)
-
-        col1.metric(
-            "Camera FPS",
-            f"{data['fps']:.1f}"
-        )
-
-        col2.metric(
-            "Prediction time",
-            f"{data['infer_ms']:.0f} ms"
-        )
-
-        st.caption(
-            data["prediction_status"]
-        )
-
-        st.caption(
-            f"Frames in current sign: {data['buffer_size']}"
-        )
-
-        st.divider()
-
-        st.subheader("Top 3 predictions")
-
-        if data["top"]:
-
-            for word, confidence in data["top"]:
-
-                st.write(
-                    f"**{word}** — {confidence * 100:.1f}%"
-                )
-
-                st.progress(
-                    max(0.0, min(1.0, confidence))
-                )
-
-        else:
-
-            st.caption(
-                "Waiting for predictions..."
-            )
-
-        st.divider()
-
-        st.subheader("Last confirmed word")
-
-        st.markdown(
-            f"### {data['confirmed']}"
-        )
-
-        st.divider()
-
-        st.subheader("Recognized sentence")
-
-        sentence = " ".join(
-            data["sentence"]
-        )
-
-        if sentence:
-
-            st.markdown(
-                f'<div class="sentence-card">{sentence}</div>',
-                unsafe_allow_html=True
-            )
-
-        else:
-
-            st.info(
-                "No words recognized yet."
-            )
-
-        st.caption(
-            f"{len(data['sentence'])} word(s)"
-        )
-
-        undo_col, clear_col, reset_col = st.columns(3)
-
-        with undo_col:
-
-            if st.button(
-                "⌫ Undo",
-                key="signsense_undo_word",
-                use_container_width=True
-            ):
-
-                controller.delete_last()
-
-        with clear_col:
-
-            if st.button(
-                "Clear",
-                key="signsense_clear_sentence",
-                use_container_width=True
-            ):
-
-                controller.clear_sentence()
-
-        with reset_col:
-
-            if st.button(
-                "Reset",
-                key="signsense_reset_recognition",
-                use_container_width=True
-            ):
-
-                controller.reset_recognition()
+    with st.expander("Camera diagnostics"):
+        st.write(f"Camera index: {data['camera_index']}")
+        st.write(f"Video FPS: {data['fps']:.1f}")
+        st.write(f"Prediction time: {data['infer_ms']:.0f} ms")
+        st.write(f"Frames received: {data['frame_count']}")
 
 
 stream_state, stream_port = start_stream_server()
@@ -1138,46 +987,33 @@ stream_state, stream_port = start_stream_server()
 controller = st.session_state.signsense_camera
 stream_state["controller"] = controller
 
-if controller is None:
+camera_col, result_col = st.columns([2.2, 1], gap="large")
 
-    st.info("Press Start camera to begin.")
+with camera_col:
 
-else:
-
-    camera_col, result_col = st.columns([1.2, 1])
-
-    with camera_col:
-
-        st.subheader("Live camera")
-
+    if controller is None:
+        st.markdown('<div class="idle">Press Start camera to begin</div>', unsafe_allow_html=True)
+    else:
         st.markdown(
-            f'<img src="http://127.0.0.1:{stream_port}/?v={id(controller)}" '
-            f'style="width:100%">',
+            f'<img class="video" src="http://127.0.0.1:{stream_port}/?v={id(controller)}">',
             unsafe_allow_html=True
         )
+        caption_bar()
 
-    with result_col:
-        live_dashboard()
+with result_col:
 
+    if controller is None:
+        st.markdown(
+            '<div class="panel"><b>How to use it</b>'
+            '<p>1. Keep your hands in view.<br>2. Repeat or hold one sign until the word is added.<br>'
+            '3. Lower your hands before the next sign.</p></div>',
+            unsafe_allow_html=True
+        )
+    else:
+        result_panel()
 
-# =========================================================
-# MODEL INFORMATION
-# =========================================================
-
-with st.expander("Model information"):
-
-    st.write(
-        f"Models: {len(MODEL_FILES)}"
-    )
-
-    st.write(
-        f"Vocabulary: {len(config.WORDS)} words"
-    )
-
-    st.write(
-        f"Sequence length: {SEQUENCE_LENGTH}"
-    )
-
-    st.write(
-        f"Features per frame: {FEATURES_PER_FRAME}"
+    chips = "".join(f'<span class="chip">{html.escape(w)}</span>' for w in config.WORDS)
+    st.markdown(
+        f'<p style="margin-top:22px"><b>Signs you can try ({len(config.WORDS)})</b></p>{chips}',
+        unsafe_allow_html=True
     )
