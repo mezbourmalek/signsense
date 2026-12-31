@@ -10,6 +10,27 @@ import mediapipe as mp
 import numpy as np
 import streamlit as st
 
+# Ask Windows not to slow this process down in the background
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    class PowerThrottling(ctypes.Structure):
+        _fields_ = [("Version", wintypes.ULONG),
+                    ("ControlMask", wintypes.ULONG),
+                    ("StateMask", wintypes.ULONG)]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.SetProcessInformation.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    state = PowerThrottling(1, 1, 0)
+    kernel32.SetProcessInformation(
+        kernel32.GetCurrentProcess(), 4,
+        ctypes.byref(state), ctypes.sizeof(state))
+    kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x00008000)  # above normal
+
 
 # =========================================================
 # PATHS AND IMPORTS
@@ -51,7 +72,7 @@ MODEL_FILES = [
 FRAME_WIDTH = 320
 FRAME_HEIGHT = 240
 INFER_INTERVAL = 0.05
-END_SILENCE = 0.6      # seconds without hands = the sign has ended
+END_SILENCE = 0.3      # seconds without hands = the sign has ended
 MIN_SIGN_FRAMES = 6    # ignore very short detections
 MAX_SIGN_FRAMES = 150  # safety limit if hands never leave the picture
 MIN_CONFIDENCE = 0.7   # minimum confidence to add a word to the sentence
@@ -187,9 +208,10 @@ def load_models():
 
 class SignSenseCamera:
 
-    def __init__(self, predict_fn):
+    def __init__(self, predict_fn, camera_index=0):
 
         self.predict_fn = predict_fn
+        self.camera_index = camera_index
 
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
@@ -318,7 +340,7 @@ class SignSenseCamera:
 
     def _open_camera(self):
 
-        for index in (0, 1):
+        for index in (self.camera_index,):
 
             if self.stop_event.is_set():
                 return None
@@ -331,26 +353,6 @@ class SignSenseCamera:
             if not cap.isOpened():
                 cap.release()
                 continue
-
-            cap.set(
-                cv2.CAP_PROP_FRAME_WIDTH,
-                FRAME_WIDTH
-            )
-
-            cap.set(
-                cv2.CAP_PROP_FRAME_HEIGHT,
-                FRAME_HEIGHT
-            )
-
-            cap.set(
-                cv2.CAP_PROP_FPS,
-                15
-            )
-
-            cap.set(
-                cv2.CAP_PROP_BUFFERSIZE,
-                1
-            )
 
             success, test_frame = cap.read()
 
@@ -368,9 +370,10 @@ class SignSenseCamera:
     # -----------------------------------------------------
 
     def _camera_loop(self):
+        """Read and display frames. MediaPipe runs in its own thread."""
 
         cap = None
-        holistic = None
+        worker = None
 
         try:
 
@@ -378,28 +381,32 @@ class SignSenseCamera:
 
             if cap is None:
                 raise RuntimeError(
-                    "Could not open camera 0 or camera 1, "
+                    f"Could not open camera {self.camera_index}, "
                     "or the camera did not return a frame."
                 )
 
             if self.stop_event.is_set():
                 return
 
-            holistic = mp.solutions.holistic.Holistic(
-                static_image_mode=False,
-                model_complexity=0,
-                smooth_landmarks=True,
-                min_detection_confidence=0.5,
-                min_tracking_confidence=0.5
+            with self.lock:
+                self.latest_frame = None
+                self.results = None
+                self.mediapipe_ms = 0.0
+                self.camera_status = "Camera connected"
+
+            self.new_frame = threading.Event()
+
+            worker = threading.Thread(
+                target=self._mediapipe_loop,
+                daemon=True,
+                name="SignSenseMediaPipe"
             )
+            worker.start()
 
             drawing = mp.solutions.drawing_utils
             holistic_api = mp.solutions.holistic
 
             failures = 0
-
-            with self.lock:
-                self.camera_status = "Camera connected"
 
             while not self.stop_event.is_set():
 
@@ -408,11 +415,6 @@ class SignSenseCamera:
                 if not success or frame is None:
 
                     failures += 1
-
-                    with self.lock:
-                        self.camera_status = (
-                            f"Waiting for camera frame ({failures})"
-                        )
 
                     if failures >= 50:
                         raise RuntimeError(
@@ -428,18 +430,6 @@ class SignSenseCamera:
                     frame,
                     (FRAME_WIDTH, FRAME_HEIGHT),
                     interpolation=cv2.INTER_AREA
-                )
-
-                rgb = cv2.cvtColor(
-                    frame,
-                    cv2.COLOR_BGR2RGB
-                )
-
-                results = holistic.process(rgb)
-
-                has_hand = (
-                    results.left_hand_landmarks is not None
-                    or results.right_hand_landmarks is not None
                 )
 
                 now = time.monotonic()
@@ -465,78 +455,43 @@ class SignSenseCamera:
                     self.last_frame_time = now
                     self.frame_count += 1
 
-                features = np.asarray(
-                    extract_from_mediapipe(results),
-                    dtype=np.float32
-                )
+                    # Clean copy for MediaPipe, before anything is drawn
+                    self.latest_frame = (frame.copy(), now)
 
-                with self.lock:
-
-                    self._add_frame(features, has_hand, now)
-
-                    if has_hand:
-                        self.camera_status = (
-                            f"Recording sign: {len(self.buffer)} frames"
-                        )
-                    else:
-                        self.camera_status = "Show your hands"
-
+                    results = self.results
+                    status = self.camera_status
+                    mediapipe_ms = self.mediapipe_ms
                     current_fps = self.fps
 
-                # Draw landmarks
+                self.new_frame.set()
 
-                for landmarks, connections in (
-                    (
-                        results.pose_landmarks,
-                        holistic_api.POSE_CONNECTIONS
-                    ),
-                    (
-                        results.left_hand_landmarks,
-                        holistic_api.HAND_CONNECTIONS
-                    ),
-                    (
-                        results.right_hand_landmarks,
-                        holistic_api.HAND_CONNECTIONS
-                    )
+                # Draw the most recent landmarks
+
+                if results is not None:
+
+                    for landmarks, connections in (
+                        (results.pose_landmarks, holistic_api.POSE_CONNECTIONS),
+                        (results.left_hand_landmarks, holistic_api.HAND_CONNECTIONS),
+                        (results.right_hand_landmarks, holistic_api.HAND_CONNECTIONS)
+                    ):
+
+                        if landmarks is not None:
+                            drawing.draw_landmarks(frame, landmarks, connections)
+
+                for text, y, color in (
+                    (status[:40], 22, (70, 230, 170)),
+                    (f"Video FPS: {current_fps:.1f}", 44, (255, 255, 255)),
+                    (f"mediapipe {mediapipe_ms:.0f} ms", 66, (0, 255, 255))
                 ):
-
-                    if landmarks is not None:
-
-                        drawing.draw_landmarks(
-                            frame,
-                            landmarks,
-                            connections
-                        )
-
-                cv2.putText(
-                    frame,
-                    self.camera_status[:40],
-                    (8, 22),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.45,
-                    (70, 230, 170),
-                    1,
-                    cv2.LINE_AA
-                )
-
-                cv2.putText(
-                    frame,
-                    f"FPS: {current_fps:.1f}",
-                    (8, 44),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.45,
-                    (255, 255, 255),
-                    1,
-                    cv2.LINE_AA
-                )
+                    cv2.putText(
+                        frame, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.45, color, 1, cv2.LINE_AA
+                    )
 
                 encoded, jpeg = cv2.imencode(
                     ".jpg",
                     frame,
-                    [
-                        cv2.IMWRITE_JPEG_QUALITY,
-                        80
-                    ]
+                    [cv2.IMWRITE_JPEG_QUALITY, 80]
                 )
 
                 if encoded:
@@ -549,10 +504,7 @@ class SignSenseCamera:
 
             with self.lock:
 
-                self.error = (
-                    f"{type(error).__name__}: {error}"
-                )
-
+                self.error = f"{type(error).__name__}: {error}"
                 self.camera_status = "Camera error"
 
             print("\nSignSense camera error:")
@@ -560,14 +512,11 @@ class SignSenseCamera:
 
         finally:
 
-            # Stop inference whenever camera exits.
+            # Stop the other threads whenever the camera exits.
             self.stop_event.set()
 
-            if holistic is not None:
-                try:
-                    holistic.close()
-                except Exception:
-                    pass
+            if worker is not None:
+                worker.join(timeout=5)
 
             if cap is not None:
                 cap.release()
@@ -576,6 +525,75 @@ class SignSenseCamera:
 
                 if self.error is None:
                     self.camera_status = "Camera stopped"
+
+    # -----------------------------------------------------
+
+    def _mediapipe_loop(self):
+        """Always process the newest frame, skipping the ones in between."""
+
+        try:
+
+            with mp.solutions.holistic.Holistic(
+                static_image_mode=False,
+                model_complexity=0,
+                smooth_landmarks=True,
+                min_detection_confidence=0.5,
+                min_tracking_confidence=0.5
+            ) as holistic:
+
+                while not self.stop_event.is_set():
+
+                    if not self.new_frame.wait(0.1):
+                        continue
+
+                    self.new_frame.clear()
+
+                    with self.lock:
+                        frame, captured = self.latest_frame
+
+                    started = time.perf_counter()
+
+                    results = holistic.process(
+                        cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    )
+
+                    elapsed = (time.perf_counter() - started) * 1000
+
+                    has_hand = (
+                        results.left_hand_landmarks is not None
+                        or results.right_hand_landmarks is not None
+                    )
+
+                    features = np.asarray(
+                        extract_from_mediapipe(results),
+                        dtype=np.float32
+                    )
+
+                    with self.lock:
+
+                        self.results = results
+                        self.mediapipe_ms = elapsed
+
+                        self._add_frame(features, has_hand, captured)
+
+                        if has_hand:
+                            self.camera_status = (
+                                f"Recording sign: {len(self.buffer)} frames"
+                            )
+                        else:
+                            self.camera_status = "Show your hands"
+
+        except Exception as error:
+
+            with self.lock:
+
+                self.error = f"{type(error).__name__}: {error}"
+                self.camera_status = "MediaPipe error"
+
+            print("\nSignSense MediaPipe error:")
+            print(self.error)
+
+            self.stop_event.set()
 
     # -----------------------------------------------------
 
@@ -749,7 +767,6 @@ class SignSenseCamera:
         with self.lock:
 
             self.buffer.clear()
-            self.hand_recent.clear()
             self.pending = None
 
             self.last_infer_frame = -1
@@ -875,6 +892,13 @@ active = (
     and controller.is_active()
 )
 
+camera_index = st.selectbox(
+    "Camera",
+    [0, 1, 2, 3],
+    key="signsense_camera_index",
+    disabled=active
+)
+
 if not active:
 
     if st.button(
@@ -898,7 +922,8 @@ if not active:
                 st.stop()
 
         controller = SignSenseCamera(
-            predict_function
+            predict_function,
+            camera_index
         )
 
         st.session_state.signsense_camera = controller
